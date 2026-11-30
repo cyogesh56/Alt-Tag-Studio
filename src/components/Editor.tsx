@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useImperativeHandle, forwardRef, useMemo, useRef, useCallback } from 'react';
-import { Zap, RotateCcw, Save, SkipForward, SkipBack, Info, EyeOff } from 'lucide-react';
+import { Zap, RotateCcw, Save, SkipForward, SkipBack, Info, EyeOff, Undo2, Redo2, Sparkles, Square, CheckCheck } from 'lucide-react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { tomorrow } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { resolveImagePath, isMarkdownFile } from '../lib/fileSystem';
-import { parseImages, writeAltText, ImageRef } from '../lib/images';
-import { AIProviderId, PROVIDER_ORDER, QuotaError, generateAltText, prepareImage } from '../lib/ai';
+import { parseImages, writeAltText, ImageRef, getImageContext, ImageContext } from '../lib/images';
+import { AIProviderId, AltTextPrefs, PROVIDER_ORDER, PreparedImage, QuotaError, buildPrompt, generateAltText, prepareImage } from '../lib/ai';
 import { ProviderDropdown } from './ProviderDropdown';
 
 export type FileStatus = 'completed' | 'pending';
@@ -16,6 +16,7 @@ const PROVIDERS: Record<AIProviderId, { id: AIProviderId; name: string; iconSrc:
 };
 
 const MEMORY_SEP = '::';
+const draftKey = (index: number, img: ImageRef) => `${index}|${img.originalSrc ?? ''}`;
 
 interface EditorProps {
   filePath: string;
@@ -32,6 +33,13 @@ interface EditorProps {
   completedFiles: Record<string, FileStatus>;
   setCompletedFiles: React.Dispatch<React.SetStateAction<Record<string, FileStatus>>>;
   onUnsavedChange?: (path: string, isUnsaved: boolean) => void;
+  /** Only the visible editor responds to keyboard shortcuts. */
+  isActive: boolean;
+  /** Optional model override per provider. */
+  providerModels: Partial<Record<string, string>>;
+  altPrefs: AltTextPrefs;
+  /** Ask the editor to show a specific image (from the project report). */
+  jumpRequest?: { index: number; nonce: number };
 }
 
 export interface EditorRef {
@@ -39,6 +47,8 @@ export interface EditorRef {
   saveFile: () => Promise<boolean>;
   saveCopy: () => Promise<void>;
   restoreOriginal: () => void;
+  /** Current editor content, including unsaved changes. */
+  getContent: () => string | undefined;
 }
 
 interface ImageState {
@@ -52,12 +62,15 @@ const EMPTY_IMAGE: ImageState = { file: null, url: '', error: '', memoryKey: nul
 
 export const Editor = forwardRef<EditorRef, EditorProps>(({
   filePath, fileHandle, projectDirHandle, projectId, apiKeys, aiProvider: defaultAiProvider, showToast,
-  isAutoSaveEnabled, autoSwitchEnabled, altTextMemory, setAltTextMemory, completedFiles, setCompletedFiles, onUnsavedChange,
+  isAutoSaveEnabled, autoSwitchEnabled, altTextMemory, setAltTextMemory, completedFiles, setCompletedFiles, onUnsavedChange, isActive, providerModels, altPrefs, jumpRequest,
 }, ref) => {
   const isMarkdown = isMarkdownFile(fileHandle.name);
   const statusKey = `${projectId}${MEMORY_SEP}${filePath}`;
 
   const [content, setContent] = useState('');
+  // Undo/redo of alt-text edits: each entry is the file content plus the image that was selected.
+  const historyRef = useRef<{ undo: { content: string; index: number }[]; redo: { content: string; index: number }[] }>({ undo: [], redo: [] });
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [isLoaded, setIsLoaded] = useState(false);
   /** The file as it was when it was opened (for "Restore Original"). */
   const [openedContent, setOpenedContent] = useState('');
@@ -71,6 +84,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   const [isGenerating, setIsGenerating] = useState(false);
   const [localProvider, setLocalProvider] = useState(defaultAiProvider);
   const [isLoadedFromMemory, setIsLoadedFromMemory] = useState(false);
+  const [isAiDraft, setIsAiDraft] = useState(false);
+  // AI drafts made by "Generate drafts for all missing", keyed by image position + src
+  // (writing alt text never changes either, so keys stay valid while you edit).
+  const [drafts, setDrafts] = useState<Record<string, { text: string; memoryKey: string | null }>>({});
+  const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  const batchStopRef = useRef(false);
 
   // Bumped whenever the shown image changes, so late results for an old image are dropped.
   const imageTokenRef = useRef(0);
@@ -79,6 +98,10 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   const images = useMemo(() => (isLoaded ? parseImages(content, isMarkdown) : []), [content, isMarkdown, isLoaded]);
   const currentImg: ImageRef | undefined = images[currentIndex];
   const isDirty = isLoaded && content !== savedContent;
+  const imageContext = useMemo(
+    () => (currentImg ? getImageContext(content, currentImg, isMarkdown) : undefined),
+    [content, currentImg, isMarkdown],
+  );
 
   // ---- Loading -------------------------------------------------------------
   useEffect(() => {
@@ -91,6 +114,8 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       setContent(text);
       setOpenedContent(text);
       setSavedContent(text);
+      historyRef.current = { undo: [], redo: [] };
+      setHistoryVersion((v) => v + 1);
       setCurrentIndex(0);
       setIsLoaded(true);
     })().catch(() => showToast(`Could not read ${fileHandle.name}.`, 'error'));
@@ -133,7 +158,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       // Memory only fills images that have no alt yet; it never overrides the file.
       let draft = existingAlt;
       let fromMemory = false;
-      if (currentImg.alt === null) {
+      let fromAi = false;
+      const queued = currentImg.alt === null ? drafts[draftKey(currentIndex, currentImg)] : undefined;
+      if (queued) {
+        draft = queued.text;
+        fromAi = true;
+      } else if (currentImg.alt === null) {
         // Entries saved before v1.3 were keyed by bare file name (raw or URL-decoded).
         const legacyKey = currentImg.originalSrc.split(/[?#]/)[0].split('/').pop() || '';
         let decodedLegacyKey = legacyKey;
@@ -148,6 +178,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       }
       setAltDraft(draft);
       setIsLoadedFromMemory(fromMemory);
+      setIsAiDraft(fromAi);
 
       if (resolved.status === 'found') {
         objectUrl = URL.createObjectURL(resolved.file);
@@ -183,46 +214,58 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     if (ids.length > 0 && !configuredProviders[localProvider]) setLocalProvider(ids[0]);
   }, [configuredProviders, localProvider]);
 
+  const hasKey = (p: AIProviderId) => !!apiKeys[p]?.trim();
+
+  /**
+   * Generate with the selected provider; with Auto-Switch, move to the next provider on quota errors.
+   * Returns null if stopped or every provider was out of quota (a toast explains which).
+   */
+  const runGeneration = async (prepared: PreparedImage, ctx: ImageContext | undefined, shouldContinue: () => boolean) => {
+    const start = localProvider as AIProviderId;
+    const order = autoSwitchEnabled ? [start, ...PROVIDER_ORDER.filter((p) => p !== start && hasKey(p))] : [start];
+    for (let i = 0; i < order.length; i++) {
+      const provider = order[i];
+      if (!hasKey(provider)) continue;
+      if (!shouldContinue()) return null;
+      try {
+        const text = await generateAltText(provider, apiKeys[provider], prepared, { model: providerModels[provider], prompt: buildPrompt(altPrefs, ctx) });
+        if (provider !== start) setLocalProvider(provider);
+        return text;
+      } catch (e) {
+        if (!(e instanceof QuotaError)) throw e;
+        const next = order.slice(i + 1).find(hasKey);
+        if (next) {
+          showToast(`${PROVIDERS[provider].name} quota exceeded. Switching to ${PROVIDERS[next].name}.`, 'info');
+        } else if (autoSwitchEnabled) {
+          showToast('All configured AI providers are out of quota.', 'error');
+        } else {
+          showToast(`${PROVIDERS[provider].name} quota exceeded. Enable Auto-Switch in Settings or change provider.`, 'error');
+        }
+      }
+    }
+    return null;
+  };
+
+  const ensureProviderKey = () => {
+    const start = localProvider as AIProviderId;
+    if (hasKey(start) || (autoSwitchEnabled && PROVIDER_ORDER.some(hasKey))) return true;
+    showToast(`Please provide a ${PROVIDERS[start]?.name ?? 'provider'} API key in Settings.`, 'error');
+    return false;
+  };
+
   const generateAlt = async () => {
-    if (!image.file) return;
+    if (!image.file || !ensureProviderKey()) return;
     const token = imageTokenRef.current;
     const isCurrent = () => token === imageTokenRef.current;
-
-    const start = localProvider as AIProviderId;
-    const order = autoSwitchEnabled
-      ? [start, ...PROVIDER_ORDER.filter((p) => p !== start && apiKeys[p]?.trim())]
-      : [start];
-
-    if (!apiKeys[start]?.trim() && order.length === 1) {
-      showToast(`Please provide a ${PROVIDERS[start].name} API key in Settings.`, 'error');
-      return;
-    }
-
     setIsGenerating(true);
     try {
       const prepared = await prepareImage(image.file);
-      for (let i = 0; i < order.length; i++) {
-        const provider = order[i];
-        if (!apiKeys[provider]?.trim()) continue;
-        if (!isCurrent()) return;
-        try {
-          const text = await generateAltText(provider, apiKeys[provider], prepared);
-          if (!isCurrent()) return; // The user moved to another image; drop this result.
-          if (provider !== start) setLocalProvider(provider);
-          setAltDraft(text);
-          setIsLoadedFromMemory(false);
-          return;
-        } catch (e) {
-          if (!(e instanceof QuotaError)) throw e;
-          const next = order.slice(i + 1).find((p) => apiKeys[p]?.trim());
-          if (next) {
-            showToast(`${PROVIDERS[provider].name} quota exceeded. Switching to ${PROVIDERS[next].name}.`, 'info');
-          } else if (autoSwitchEnabled) {
-            showToast('All configured AI providers are out of quota.', 'error');
-          } else {
-            showToast(`${PROVIDERS[provider].name} quota exceeded. Enable Auto-Switch in Settings or change provider.`, 'error');
-          }
-        }
+      const text = await runGeneration(prepared, imageContext, isCurrent);
+      if (text !== null && isCurrent()) {
+        // Otherwise the user moved to another image and this result is dropped.
+        setAltDraft(text);
+        setIsLoadedFromMemory(false);
+        setIsAiDraft(false);
       }
     } catch (e: any) {
       if (isCurrent()) showToast(e?.message || 'Failed to connect to the AI provider.', 'error');
@@ -230,6 +273,91 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       if (isCurrent()) setIsGenerating(false);
     }
   };
+
+  // ---- Batch drafts --------------------------------------------------------
+  const missing = images.map((img, i) => ({ img, i })).filter(({ img }) => img.alt === null);
+  const missingWithoutDraft = missing.filter(({ img, i }) => !drafts[draftKey(i, img)]);
+  const readyDrafts = missing.filter(({ img, i }) => drafts[draftKey(i, img)]);
+
+  const draftAllMissing = async () => {
+    if (batch || missingWithoutDraft.length === 0 || !ensureProviderKey()) return;
+    const targets = missingWithoutDraft;
+    const snapshot = content;
+    batchStopRef.current = false;
+    let done = 0;
+    let made = 0;
+    let fromMemory = 0;
+    let skipped = 0;
+    setBatch({ done: 0, total: targets.length });
+    try {
+      for (const { img, i } of targets) {
+        if (batchStopRef.current) break;
+        const resolved = img.originalSrc ? await resolveImagePath(projectDirHandle, filePath, img.originalSrc) : null;
+        const memoryKey = resolved?.key ? `${projectId}${MEMORY_SEP}${resolved.key}` : null;
+        const remembered = memoryKey ? altTextMemory[memoryKey] : undefined;
+        if (remembered) {
+          // Reuse saved alt text instead of paying for another API call.
+          setDrafts((d) => ({ ...d, [draftKey(i, img)]: { text: remembered, memoryKey } }));
+          fromMemory++;
+        } else if (resolved?.status === 'found') {
+          const prepared = await prepareImage(resolved.file);
+          const text = await runGeneration(prepared, getImageContext(snapshot, img, isMarkdown), () => !batchStopRef.current);
+          if (text === null) break; // stopped, or every provider is out of quota
+          setDrafts((d) => ({ ...d, [draftKey(i, img)]: { text, memoryKey } }));
+          made++;
+        } else {
+          skipped++;
+        }
+        done++;
+        setBatch({ done, total: targets.length });
+      }
+    } catch (e: any) {
+      showToast(e?.message || 'Failed to connect to the AI provider.', 'error');
+    } finally {
+      setBatch(null);
+    }
+    const parts = [`${made + fromMemory} draft${made + fromMemory === 1 ? '' : 's'} ready`];
+    if (fromMemory) parts.push(`${fromMemory} from memory`);
+    if (skipped) parts.push(`${skipped} skipped (image online or not found)`);
+    if (done < targets.length) parts.push(`${targets.length - done} not started`);
+    showToast(`${parts.join(' · ')}. Review each, or apply them all.`, made + fromMemory > 0 ? 'success' : 'info');
+  };
+
+  const applyAllDrafts = () => {
+    if (readyDrafts.length === 0) return;
+    let next = content;
+    // Write from the end so earlier image positions stay valid.
+    for (const { img, i } of [...readyDrafts].reverse()) next = writeAltText(next, img, drafts[draftKey(i, img)].text);
+    const remembered: Record<string, string> = {};
+    for (const { img, i } of readyDrafts) {
+      const d = drafts[draftKey(i, img)];
+      if (d.memoryKey) remembered[d.memoryKey] = d.text;
+    }
+    setAltTextMemory((prev) => ({ ...prev, ...remembered }));
+    setDrafts((prev) => {
+      const copy = { ...prev };
+      for (const { img, i } of readyDrafts) delete copy[draftKey(i, img)];
+      return copy;
+    });
+    commitContent(next);
+    showToast(`Applied ${readyDrafts.length} draft${readyDrafts.length === 1 ? '' : 's'}. Undo with ${modKey}Z if needed.`, 'success');
+  };
+
+  // A draft finishing for the image you're looking at fills the empty box.
+  useEffect(() => {
+    if (!currentImg || currentImg.alt !== null || altDraft) return;
+    const d = drafts[draftKey(currentIndex, currentImg)];
+    if (d) {
+      setAltDraft(d.text);
+      setIsAiDraft(true);
+    }
+  }, [drafts]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Jump requests from the project report.
+  useEffect(() => {
+    if (!isLoaded || !jumpRequest) return;
+    setCurrentIndex(Math.max(0, Math.min(jumpRequest.index, images.length - 1)));
+  }, [jumpRequest?.nonce, isLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Saving --------------------------------------------------------------
   const saveFile = useCallback(
@@ -283,6 +411,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   useImperativeHandle(ref, () => ({
     saveFile: () => saveFile(false),
+    getContent: () => (isLoaded ? content : undefined),
     saveCopy: async () => {
       try {
         const dot = fileHandle.name.lastIndexOf('.');
@@ -307,10 +436,44 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
         return;
       }
       if (!window.confirm(`Discard every change made to ${fileHandle.name} since it was opened here?\n\nThe file on disk is not changed until you save.`)) return;
-      setContent(openedContent);
+      commitContent(openedContent);
       showToast('Restored to the version you opened. Save to write it to disk.', 'info');
     },
   }));
+
+  // ---- Edit history --------------------------------------------------------
+  const commitContent = (next: string) => {
+    if (next === content) return;
+    const h = historyRef.current;
+    h.undo.push({ content, index: currentIndex });
+    if (h.undo.length > 200) h.undo.shift();
+    h.redo = [];
+    setHistoryVersion((v) => v + 1);
+    setContent(next);
+  };
+
+  const undo = () => {
+    const h = historyRef.current;
+    const prev = h.undo.pop();
+    if (!prev) return;
+    h.redo.push({ content, index: currentIndex });
+    setHistoryVersion((v) => v + 1);
+    setContent(prev.content);
+    setCurrentIndex(prev.index);
+  };
+
+  const redo = () => {
+    const h = historyRef.current;
+    const next = h.redo.pop();
+    if (!next) return;
+    h.undo.push({ content, index: currentIndex });
+    setHistoryVersion((v) => v + 1);
+    setContent(next.content);
+    setCurrentIndex(next.index);
+  };
+
+  const canUndo = historyVersion >= 0 && historyRef.current.undo.length > 0;
+  const canRedo = historyVersion >= 0 && historyRef.current.redo.length > 0;
 
   // ---- Alt text actions ----------------------------------------------------
   const goNext = () => {
@@ -320,7 +483,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   const applyAlt = (alt: string) => {
     if (!currentImg) return;
-    setContent(writeAltText(content, currentImg, alt));
+    commitContent(writeAltText(content, currentImg, alt));
     goNext();
   };
 
@@ -334,6 +497,15 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       const key = image.memoryKey;
       setAltTextMemory((prev) => ({ ...prev, [key]: alt }));
     }
+    if (currentImg) {
+      const key = draftKey(currentIndex, currentImg);
+      setDrafts((prev) => {
+        if (!prev[key]) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+    }
     applyAlt(alt);
   };
 
@@ -342,6 +514,52 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   const backImage = () => {
     if (currentIndex > 0) setCurrentIndex(currentIndex - 1);
   };
+
+  // ---- Keyboard shortcuts ---------------------------------------------------
+  // Read through a ref so the listener always sees the latest state.
+  const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutRef.current = (e: KeyboardEvent) => {
+    // Alt+Up / Alt+Down move between images (no browser or OS uses these).
+    if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      if (e.key === 'ArrowDown') goNext();
+      else backImage();
+      return;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    const inTextField = !!target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+    const key = e.key.toLowerCase();
+    if (key === 's' && !e.shiftKey) {
+      e.preventDefault();
+      saveFile(false);
+    } else if (key === 'enter') {
+      e.preventDefault();
+      if (!isGenerating) saveAlt();
+    } else if (key === 'g') {
+      e.preventDefault();
+      if (image.file && !isGenerating) generateAlt();
+    } else if (key === 'z' && !inTextField) {
+      // Inside the alt-text box, Cmd/Ctrl+Z keeps undoing typing as usual.
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    } else if (key === 'y' && !inTextField && e.ctrlKey) {
+      e.preventDefault();
+      redo();
+    }
+  };
+  useEffect(() => {
+    if (!isActive) return;
+    const onKey = (e: KeyboardEvent) => shortcutRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isActive]);
+
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+  const altKey = isMac ? '⌥' : 'Alt+';
 
   // ---- Rendering -----------------------------------------------------------
   const language = isMarkdown ? 'markdown' : 'html';
@@ -381,6 +599,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
             {!status && <span className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">In Progress</span>}
           </div>
           <div className="flex items-center gap-2">
+            <button type="button" onClick={undo} disabled={!canUndo} aria-label="Undo alt-text change" title={`Undo (${modKey}Z)`} aria-keyshortcuts={isMac ? 'Meta+Z' : 'Control+Z'} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
+              <Undo2 className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button type="button" onClick={redo} disabled={!canRedo} aria-label="Redo alt-text change" title={`Redo (${modKey}Shift+Z)`} aria-keyshortcuts={isMac ? 'Meta+Shift+Z' : 'Control+Shift+Z'} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
+              <Redo2 className="w-4 h-4" aria-hidden="true" />
+            </button>
             <select
               aria-label="File status"
               className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-sm font-bold text-slate-700 dark:text-slate-300 rounded-lg px-3 py-1.5 cursor-pointer focus:ring-2 focus:ring-indigo-500 outline-none"
@@ -445,7 +669,31 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
                 </div>
               </div>
 
-              <hr className="border-slate-200 dark:border-slate-800 mb-5" />
+              <div className="flex flex-wrap items-center gap-2 mb-5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <span role="status" className="text-xs text-slate-600 dark:text-slate-300 mr-auto">
+                  {batch
+                    ? `Drafting ${batch.done + 1 > batch.total ? batch.total : batch.done + 1} of ${batch.total}…`
+                    : missing.length === 0
+                      ? 'Every image in this file has alt text.'
+                      : `${missing.length} image${missing.length === 1 ? '' : 's'} without alt${readyDrafts.length ? ` · ${readyDrafts.length} draft${readyDrafts.length === 1 ? '' : 's'} ready to review` : ''}`}
+                </span>
+                {batch ? (
+                  <button type="button" onClick={() => { batchStopRef.current = true; }} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5">
+                    <Square className="w-3 h-3" aria-hidden="true" /> Stop
+                  </button>
+                ) : (
+                  missingWithoutDraft.length > 0 && (
+                    <button type="button" onClick={draftAllMissing} disabled={isGenerating || Object.keys(configuredProviders).length === 0} title="Writes nothing to the file: each result is a draft for you to review" className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> Draft all missing ({missingWithoutDraft.length})
+                    </button>
+                  )
+                )}
+                {readyDrafts.length > 0 && !batch && (
+                  <button type="button" onClick={applyAllDrafts} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-400 flex items-center gap-1.5">
+                    <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" /> Apply all {readyDrafts.length} drafts
+                  </button>
+                )}
+              </div>
 
               <div className="flex justify-between items-end mb-4">
                 <label htmlFor={`alt-${filePath}`} className="text-sm font-bold text-slate-700 dark:text-slate-300">
@@ -455,6 +703,11 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
               </div>
 
               <div className="flex flex-col gap-3 mb-4">
+                {isAiDraft && (
+                  <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-800 dark:text-amber-300 text-xs px-3 py-2 rounded-lg font-medium flex items-center gap-2 -mb-1 shadow-sm">
+                    <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" /> AI draft. Review it, then Update &amp; Next to write it to the file.
+                  </div>
+                )}
                 {isLoadedFromMemory && (
                   <div className="bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-xs px-3 py-2 rounded-lg font-medium flex items-center gap-2 -mb-1 shadow-sm">
                     <Info className="w-4 h-4 shrink-0" /> Text retrieved from memory. Check it fits this page.
@@ -472,16 +725,17 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
                     onChange={(e) => {
                       setAltDraft(e.target.value);
                       setIsLoadedFromMemory(false);
+                      setIsAiDraft(false);
                     }}
                     placeholder="Describe the image or generate with AI..."
                     className="flex-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-800 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-none h-24"
                   />
                   <div className="flex flex-col gap-2">
-                    <button onClick={generateAlt} disabled={isGenerating || !image.file} className="btn-premium flex-1 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-4">
+                    <button onClick={generateAlt} disabled={isGenerating || !!batch || !image.file} title={`Generate with AI (${modKey}G)`} aria-keyshortcuts={isMac ? 'Meta+G' : 'Control+G'} className="btn-premium flex-1 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-4">
                       {isGenerating ? <RotateCcw className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Zap className="w-4 h-4" aria-hidden="true" />}
                       Generate with AI
                     </button>
-                    <button onClick={saveAlt} disabled={!altDraft.trim() || isGenerating} className="btn-premium flex-1 bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-400 px-4">
+                    <button onClick={saveAlt} disabled={!altDraft.trim() || isGenerating} title={`Write this alt text and go to the next image (${modKey}Enter)`} aria-keyshortcuts={isMac ? 'Meta+Enter' : 'Control+Enter'} className="btn-premium flex-1 bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-400 px-4">
                       <Save className="w-4 h-4" aria-hidden="true" /> Update & Next
                     </button>
                   </div>
@@ -489,16 +743,41 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
               </div>
 
               <div className="flex gap-2">
-                <button onClick={backImage} disabled={currentIndex === 0} className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
+                <button onClick={backImage} disabled={currentIndex === 0} title={`Previous image (${altKey}↑)`} aria-keyshortcuts="Alt+ArrowUp" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
                   <SkipBack className="w-4 h-4" aria-hidden="true" /> Back
                 </button>
                 <button onClick={markDecorative} disabled={isGenerating} aria-label="Mark Decorative" title="Set an empty alt so screen readers skip this image" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
                   <EyeOff className="w-4 h-4" aria-hidden="true" /> Mark Decorative
                 </button>
-                <button onClick={goNext} disabled={currentIndex === images.length - 1} className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
+                <button onClick={goNext} disabled={currentIndex === images.length - 1} title={`Next image (${altKey}↓)`} aria-keyshortcuts="Alt+ArrowDown" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
                   Skip Image <SkipForward className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
+              <details className="mt-3 text-xs text-slate-600 dark:text-slate-300">
+                <summary className="cursor-pointer select-none font-bold text-slate-500 dark:text-slate-400">What the AI sees besides the image</summary>
+                {altPrefs.useContext && imageContext ? (
+                  <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+                    {([
+                      ['Page title', imageContext.pageTitle],
+                      ['Heading', imageContext.heading],
+                      ['Caption', imageContext.caption],
+                      ['Link to', imageContext.linkHref],
+                      ['Link text', imageContext.linkText],
+                      ['Nearby text', imageContext.nearbyText],
+                    ] as const).filter(([, v]) => v).map(([k, v]) => (
+                      <React.Fragment key={k}>
+                        <dt className="font-bold text-slate-500">{k}</dt>
+                        <dd className="break-words line-clamp-3">{v}</dd>
+                      </React.Fragment>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="mt-2">Only the image and your style settings. Page context is turned off in Settings.</p>
+                )}
+              </details>
+              <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                <kbd className="font-sans">{modKey}Enter</kbd> Update &amp; Next · <kbd className="font-sans">{modKey}G</kbd> Generate · <kbd className="font-sans">{altKey}↑</kbd> <kbd className="font-sans">{altKey}↓</kbd> Previous/Next · <kbd className="font-sans">{modKey}S</kbd> Save · <kbd className="font-sans">{modKey}Z</kbd> Undo
+              </p>
             </div>
           </>
         ) : (

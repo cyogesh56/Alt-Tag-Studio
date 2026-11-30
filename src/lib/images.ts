@@ -156,3 +156,94 @@ export function writeAltText(content: string, img: ImageRef, newAlt: string): st
   }
   return content.slice(0, img.startIndex) + newTag + content.slice(img.endIndex);
 }
+
+// ---- Context around an image (used to write better alt text) ---------------
+
+export interface ImageContext {
+  pageTitle?: string;
+  pageLanguage?: string;
+  heading?: string;
+  caption?: string;
+  /** Set when the image sits inside a link: its alt text should say where the link goes. */
+  linkHref?: string;
+  linkText?: string;
+  nearbyText?: string;
+  fileName?: string;
+}
+
+const stripTags = (html: string) =>
+  normalizeAltText(
+    decodeEntities(
+      html
+        .replace(/<(script|style|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<[^>]*>/g, ' '),
+    ),
+  );
+
+const stripMarkdown = (md: string) =>
+  normalizeAltText(
+    md
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\]\([^)]*\)/g, ' ')
+      .replace(/[[\]#*_`>|-]+/g, ' '),
+  );
+
+const clip = (s: string, max: number, fromEnd = false) => {
+  if (s.length <= max) return s;
+  return fromEnd ? '…' + s.slice(s.length - max).replace(/^\S*\s/, '') : s.slice(0, max).replace(/\s\S*$/, '') + '…';
+};
+
+/** Gather what a sighted reader would see around the image. All values are plain text. */
+export function getImageContext(content: string, img: ImageRef, isMarkdown: boolean): ImageContext {
+  const before = content.slice(0, img.startIndex);
+  const after = content.slice(img.endIndex);
+  const ctx: ImageContext = {};
+  if (img.originalSrc) ctx.fileName = img.originalSrc.split(/[?#]/)[0].split('/').pop() || undefined;
+
+  if (isMarkdown) {
+    const title = content.match(/^#\s+(.+)$/m);
+    if (title) ctx.pageTitle = stripMarkdown(title[1]);
+    const headings = [...before.matchAll(/^#{1,6}\s+(.+)$/gm)];
+    if (headings.length) ctx.heading = stripMarkdown(headings[headings.length - 1][1]);
+    const link = before.match(/\[\s*$/) && after.match(/^\s*\]\(([^)\s]+)/);
+    if (link) ctx.linkHref = link[1];
+    const textBefore = clip(stripMarkdown(before.slice(-1200)), 300, true);
+    const textAfter = clip(stripMarkdown(after.slice(0, 1200)), 300);
+    ctx.nearbyText = textBefore || textAfter ? `${textBefore} [image] ${textAfter}`.trim() : undefined;
+  } else {
+    const title = content.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (title) ctx.pageTitle = stripTags(title[1]) || undefined;
+    const lang = content.match(/<html\b[^>]*\blang\s*=\s*["']?([a-zA-Z-]+)/i);
+    if (lang) ctx.pageLanguage = lang[1];
+
+    const headings = [...before.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)];
+    if (headings.length) ctx.heading = stripTags(headings[headings.length - 1][2]) || undefined;
+
+    // Inside a <figure>? Use its <figcaption>.
+    const figOpen = before.toLowerCase().lastIndexOf('<figure');
+    if (figOpen !== -1 && before.toLowerCase().indexOf('</figure', figOpen) === -1) {
+      const figEnd = after.toLowerCase().indexOf('</figure');
+      const figure = content.slice(figOpen, figEnd === -1 ? undefined : img.endIndex + figEnd);
+      const cap = figure.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption\s*>/i);
+      if (cap) ctx.caption = stripTags(cap[1]) || undefined;
+    }
+
+    // Inside an <a>? Note where it goes and any visible link text.
+    const aOpen = before.search(/<a\b[^>]*>(?![\s\S]*<\/a\s*>)[\s\S]*$/i);
+    if (aOpen !== -1) {
+      const openTag = before.slice(aOpen).match(/^<a\b[^>]*>/i)?.[0] ?? '';
+      const href = openTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      if (href) ctx.linkHref = decodeEntities(href[1] ?? href[2] ?? href[3] ?? '') || undefined;
+      const aClose = after.search(/<\/a\s*>/i);
+      const inner = before.slice(aOpen + openTag.length) + ' ' + (aClose === -1 ? '' : after.slice(0, aClose));
+      ctx.linkText = stripTags(inner) || undefined;
+    }
+
+    const textBefore = clip(stripTags(before.slice(-2000)), 300, true);
+    const textAfter = clip(stripTags(after.slice(0, 2000)), 300);
+    ctx.nearbyText = textBefore || textAfter ? `${textBefore} [image] ${textAfter}`.trim() : undefined;
+  }
+  return ctx;
+}
