@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Settings, Sun, Moon, Zap, ArrowRight, Folder, FolderOpen, Check, Info, X, ExternalLink, Key, RotateCcw, Save, SaveAll, Copy } from 'lucide-react';
+import { Settings, Sun, Moon, Zap, ArrowRight, Folder, FolderOpen, Check, Info, X, ExternalLink, Key, RotateCcw, Save, SaveAll, Copy, Type, ClipboardList } from 'lucide-react';
 import { cn } from './lib/utils';
 import { FileExplorer } from './components/FileExplorer';
 import { Editor, EditorRef, FileStatus } from './components/Editor';
-import { FileNode, saveProjectHandle, getProjectHandle, getProjectId, verifyPermission, buildFileTree, EDITABLE_FILE_RE } from './lib/fileSystem';
+import { FileNode, saveProjectHandle, getProjectHandle, getProjectId, verifyPermission, buildFileTree, collectOpenDirs, EDITABLE_FILE_RE } from './lib/fileSystem';
 import { ProviderDropdown } from './components/ProviderDropdown';
+import { ProjectReport } from './components/ProjectReport';
 import { EMPTY_KEYS, loadApiKeys, saveApiKeys } from './lib/keyStore';
+import { AltTextPrefs, DEFAULT_ALT_PREFS, MODELS, testApiKey } from './lib/ai';
 
 const readJson = <T,>(key: string, fallback: T): T => {
   try {
@@ -75,6 +77,11 @@ export default function App() {
   const [unsavedFiles, setUnsavedFiles] = useState<Record<string, boolean>>({});
 
   const [autoSwitchEnabled, setAutoSwitchEnabled] = useState(() => readJson('autoSwitchEnabled', false));
+  /** Optional model override per provider (empty = provider default). */
+  const [providerModels, setProviderModels] = useState<Partial<Record<AIProvider, string>>>(() => readJson('providerModels', {}));
+  useEffect(() => { localStorage.setItem('providerModels', JSON.stringify(providerModels)); }, [providerModels]);
+  const [altPrefs, setAltPrefs] = useState<AltTextPrefs>(() => ({ ...DEFAULT_ALT_PREFS, ...readJson('altTextPrefs', {}) }));
+  useEffect(() => { localStorage.setItem('altTextPrefs', JSON.stringify(altPrefs)); }, [altPrefs]);
 
   useEffect(() => {
       loadApiKeys().then((keys) => {
@@ -116,6 +123,11 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
   const [showOpenConfirm, setShowOpenConfirm] = useState(false);
   const [needsPermission, setNeedsPermission] = useState(false);
+  const [pagesOnly, setPagesOnly] = useState(() => readJson('explorerPagesOnly', false));
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isReportOpen, setIsReportOpen] = useState(false);
+  const [jumpRequests, setJumpRequests] = useState<Record<string, { index: number; nonce: number }>>({});
+  useEffect(() => { localStorage.setItem('explorerPagesOnly', JSON.stringify(pagesOnly)); }, [pagesOnly]);
   
   const editorsRef = useRef<Record<string, EditorRef>>({});
 
@@ -212,6 +224,21 @@ export default function App() {
       setIsSetup(false);
   };
 
+  // Re-read the folder from disk (new, renamed or deleted files) and keep open folders open.
+  const refreshFileTree = async () => {
+      if (!projectDirHandle || isRefreshing) return;
+      setIsRefreshing(true);
+      try {
+          const tree = await buildFileTree(projectDirHandle, '', collectOpenDirs(fileTree));
+          setFileTree(tree);
+          showToast('File list refreshed.', 'success');
+      } catch {
+          showToast('Could not read the project folder.', 'error');
+      } finally {
+          setIsRefreshing(false);
+      }
+  };
+
   const handleToggleDir = (path: string) => {
       const toggleNode = (nodes: FileNode[]): FileNode[] => {
           return nodes.map(n => {
@@ -254,6 +281,14 @@ export default function App() {
 
   const activeTab = openTabs.find(t => t.path === activeTabPath);
   
+  type KeyTestState = { state: 'testing' } | { state: 'ok'; models: string[] } | { state: 'error'; error: string };
+  const [keyTests, setKeyTests] = useState<Partial<Record<AIProvider, KeyTestState>>>({});
+  const runKeyTest = async (provider: AIProvider) => {
+      setKeyTests(prev => ({ ...prev, [provider]: { state: 'testing' } }));
+      const result = await testApiKey(provider, tempApiKeys[provider] || '');
+      setKeyTests(prev => ({ ...prev, [provider]: 'error' in result ? { state: 'error', error: result.error } : { state: 'ok', models: result.models } }));
+  };
+
   const saveApiKey = (providerId: string) => {
       setApiKeys(prev => ({ ...prev, [providerId]: tempApiKeys[providerId] }));
       showToast(`${PROVIDERS[providerId as AIProvider].name} API key saved!`, 'success');
@@ -396,6 +431,15 @@ export default function App() {
                  </div>
              </div>
              
+             <div className="relative group w-full">
+                 <button aria-label="Project report" aria-haspopup="dialog" disabled={fileTree.length === 0} onClick={() => setIsReportOpen(true)} className="w-full aspect-square flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
+                    <ClipboardList className="w-5 h-5" aria-hidden="true" />
+                 </button>
+                 <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1.5 bg-slate-800 dark:bg-white text-white dark:text-slate-900 text-xs font-bold rounded-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap transition-opacity shadow-sm z-50">
+                     Project Report
+                 </div>
+             </div>
+
              {/* File Operation Buttons (Target active tab) */}
              <div className="h-px bg-slate-200 dark:bg-slate-800 w-8 mx-auto my-1" role="separator"></div>
              
@@ -505,10 +549,19 @@ export default function App() {
            )}
 
            <div className="w-64 flex flex-col bg-slate-50 dark:bg-[#0f1423] z-10 border-r border-slate-200 dark:border-slate-800 shrink-0">
-               <div className="h-12 flex items-center px-4 font-bold text-xs tracking-wider text-slate-500 uppercase border-b border-slate-200 dark:border-slate-800 shrink-0">
-                   Explorer
-               </div>
-               <FileExplorer tree={fileTree} onToggleDir={handleToggleDir} onFileClick={handleFileClick} activePath={activeTabPath} completedFiles={completedFiles} statusPrefix={projectId ? `${projectId}::` : null} unsavedFiles={unsavedFiles} />
+               <FileExplorer
+                   tree={fileTree}
+                   onToggleDir={handleToggleDir}
+                   onFileClick={handleFileClick}
+                   activePath={activeTabPath}
+                   completedFiles={completedFiles}
+                   statusPrefix={projectId ? `${projectId}::` : null}
+                   unsavedFiles={unsavedFiles}
+                   onRefresh={refreshFileTree}
+                   isRefreshing={isRefreshing}
+                   pagesOnly={pagesOnly}
+                   onTogglePagesOnly={() => setPagesOnly(v => !v)}
+               />
            </div>
 
            <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-white dark:bg-[#0B0F19]">
@@ -557,6 +610,10 @@ export default function App() {
                                completedFiles={completedFiles}
                                setCompletedFiles={setCompletedFiles}
                                onUnsavedChange={handleUnsavedChange}
+                               providerModels={providerModels}
+                               altPrefs={altPrefs}
+                               jumpRequest={jumpRequests[tab.path]}
+                               isActive={activeTabPath === tab.path && !isSettingsOpen && !isReportOpen}
                            />
                        </div>
                    ))
@@ -584,32 +641,100 @@ export default function App() {
                      <section>
                          <h3 className="text-sm font-bold tracking-wider text-slate-500 uppercase mb-4 flex items-center gap-2"><Key className="w-4 h-4"/> API Keys</h3>
                          <div className="space-y-4">
-                             {(Object.keys(PROVIDERS) as AIProvider[]).map(provider => (
+                             {(Object.keys(PROVIDERS) as AIProvider[]).map(provider => {
+                                 const test = keyTests[provider];
+                                 return (
                                  <div key={provider} className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
                                      <div className="flex justify-between items-center mb-2">
-                                         <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2">
-                                             <img src={PROVIDERS[provider].iconSrc} className={cn("w-4 h-4", provider === 'anthropic' && "dark:invert")} alt={PROVIDERS[provider].name} />
-                                             {PROVIDERS[provider].name}
+                                         <label htmlFor={`key-${provider}`} className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2">
+                                             <img src={PROVIDERS[provider].iconSrc} className={cn("w-4 h-4", provider === 'anthropic' && "dark:invert")} alt="" aria-hidden="true" />
+                                             {PROVIDERS[provider].name} API key
                                          </label>
-                                         <a href={PROVIDERS[provider].apiLink} target="_blank" rel="noreferrer" className="text-xs text-indigo-500 hover:underline flex items-center gap-1">Get Key <ExternalLink className="w-3 h-3"/></a>
+                                         <a href={PROVIDERS[provider].apiLink} target="_blank" rel="noreferrer" className="text-xs text-indigo-500 hover:underline flex items-center gap-1">Get Key <ExternalLink className="w-3 h-3" aria-hidden="true"/></a>
                                      </div>
                                      <div className="flex gap-2">
                                          <input 
+                                             id={`key-${provider}`}
                                              type="password"
+                                             autoComplete="off"
                                              value={tempApiKeys[provider] || ''}
-                                             onChange={(e) => setTempApiKeys(prev => ({ ...prev, [provider]: e.target.value }))}
+                                             onChange={(e) => {
+                                                 setTempApiKeys(prev => ({ ...prev, [provider]: e.target.value }));
+                                                 setKeyTests(prev => ({ ...prev, [provider]: undefined }));
+                                             }}
                                              placeholder={`Paste your ${PROVIDERS[provider].name} API key`}
                                              className="flex-1 p-2.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
                                          />
+                                         <button onClick={() => runKeyTest(provider)} disabled={!tempApiKeys[provider]?.trim() || test?.state === 'testing'} className="px-3 rounded-lg text-sm font-bold border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors">
+                                             {test?.state === 'testing' ? 'Testing…' : 'Test'}
+                                         </button>
                                          <button onClick={() => saveApiKey(provider)} className="px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-bold transition-colors">
                                              Save
                                          </button>
                                      </div>
+                                     <p role="status" className={cn("text-xs mt-2 min-h-4", test?.state === 'ok' ? "text-emerald-600 dark:text-emerald-400" : test?.state === 'error' ? "text-red-600 dark:text-red-400" : "text-slate-500")}>
+                                         {test?.state === 'ok' && `Key works. ${test.models.length} compatible model${test.models.length === 1 ? '' : 's'} available.`}
+                                         {test?.state === 'error' && `Key test failed: ${test.error}`}
+                                     </p>
+                                     <div className="flex items-center gap-2 mt-1">
+                                         <label htmlFor={`model-${provider}`} className="text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">Model</label>
+                                         <input
+                                             id={`model-${provider}`}
+                                             list={`models-${provider}`}
+                                             value={providerModels[provider] ?? ''}
+                                             onChange={(e) => setProviderModels(prev => ({ ...prev, [provider]: e.target.value }))}
+                                             placeholder={`${MODELS[provider]} (default)`}
+                                             className="flex-1 p-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono focus:ring-2 focus:ring-indigo-500 outline-none"
+                                         />
+                                         {providerModels[provider] && (
+                                             <button onClick={() => setProviderModels(prev => { const next = { ...prev }; delete next[provider]; return next; })} className="text-xs text-indigo-500 hover:underline shrink-0">Use default</button>
+                                         )}
+                                         <datalist id={`models-${provider}`}>
+                                             {(test?.state === 'ok' ? test.models : []).map(m => <option key={m} value={m} />)}
+                                         </datalist>
+                                     </div>
+                                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">The model must accept images. Run Test to list the models your key can use.</p>
                                  </div>
-                             ))}
+                                 );
+                             })}
                          </div>
                      </section>
                      
+                     <section aria-labelledby="alt-style-heading">
+                         <h3 id="alt-style-heading" className="text-sm font-bold tracking-wider text-slate-500 uppercase mb-4 flex items-center gap-2"><Type className="w-4 h-4" aria-hidden="true"/> Alt-text style</h3>
+                         <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col gap-4">
+                             <div className="grid grid-cols-2 gap-3">
+                                 <label className="flex flex-col gap-1 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                     Length
+                                     <select value={altPrefs.length} onChange={(e) => setAltPrefs(p => ({ ...p, length: e.target.value as AltTextPrefs['length'] }))} className="p-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none">
+                                         <option value="short">Short — one sentence, under 125 characters</option>
+                                         <option value="detailed">Detailed — up to 250 characters</option>
+                                     </select>
+                                 </label>
+                                 <label className="flex flex-col gap-1 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                     Language
+                                     <select value={altPrefs.language} onChange={(e) => setAltPrefs(p => ({ ...p, language: e.target.value }))} className="p-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none">
+                                         <option value="page">Match the page</option>
+                                         {['English', 'Spanish', 'French', 'German', 'Italian', 'Portuguese', 'Dutch', 'Hindi', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Arabic'].map(l => <option key={l} value={l}>{l}</option>)}
+                                     </select>
+                                 </label>
+                             </div>
+                             <label className="flex flex-col gap-1 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                 House style (optional)
+                                 <textarea value={altPrefs.instructions} maxLength={500} onChange={(e) => setAltPrefs(p => ({ ...p, instructions: e.target.value }))} placeholder='e.g. "Refer to the company as Acme. Use British spelling."' className="p-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm font-normal focus:ring-2 focus:ring-indigo-500 outline-none resize-none h-16" />
+                             </label>
+                             <div className="flex items-center justify-between">
+                                 <div className="flex flex-col mr-4">
+                                     <span id="use-context-label" className="font-bold text-slate-800 dark:text-slate-200 text-sm">Use page context</span>
+                                     <span className="text-xs text-slate-500 dark:text-slate-400 mt-1">Sends the page title, nearest heading, caption, link destination and about 600 characters of nearby text with each image. Gives much better alt text, especially for linked images.</span>
+                                 </div>
+                                 <button role="switch" aria-checked={altPrefs.useContext} aria-labelledby="use-context-label" onClick={() => setAltPrefs(p => ({ ...p, useContext: !p.useContext }))} className={cn("w-12 h-6 rounded-full transition-colors relative flex-shrink-0", altPrefs.useContext ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600")}>
+                                     <div className={cn("w-4 h-4 bg-white rounded-full absolute top-1 transition-all", altPrefs.useContext ? "left-7" : "left-1")}></div>
+                                 </button>
+                             </div>
+                         </div>
+                     </section>
+
                      <section>
                          <h3 className="text-sm font-bold tracking-wider text-slate-500 uppercase mb-4 flex items-center gap-2"><Settings className="w-4 h-4"/> Preferences</h3>
 
@@ -668,6 +793,20 @@ export default function App() {
                   </footer>
              </div>
          </div>
+       )}
+
+       {isReportOpen && (
+           <ProjectReport
+               tree={fileTree}
+               getOpenContent={(path) => editorsRef.current[path]?.getContent()}
+               onClose={() => setIsReportOpen(false)}
+               onOpenImage={(node, index) => {
+                   if (!openTabs.some(t => t.path === node.path)) setOpenTabs(tabs => [...tabs, { path: node.path, handle: node.handle }]);
+                   setActiveTabPath(node.path);
+                   setJumpRequests(prev => ({ ...prev, [node.path]: { index, nonce: Date.now() } }));
+                   setIsReportOpen(false);
+               }}
+           />
        )}
 
        {toast && (

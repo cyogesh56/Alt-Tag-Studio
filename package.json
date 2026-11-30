@@ -14,7 +14,8 @@
     "electron:start": "npm run build && electron .",
     "electron:build": "npm run build && electron-builder -m",
     "electron:build:win": "npm run build && electron-builder -w",
-    "electron:build:linux": "npm run build && electron-builder -l"
+    "electron:build:linux": "npm run build && electron-builder -l",
+    "test": "vitest run"
   },
   "build": {
     "appId": "com.yogeshsingh.alttagstudio",
@@ -64,6 +65,7 @@
     "electron-builder": "^26.8.1",
     "tailwindcss": "^4.1.14",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vitest": "^5.1.2"
   }
 }
