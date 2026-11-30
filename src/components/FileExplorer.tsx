@@ -1,6 +1,6 @@
 import React from 'react';
 import { ChevronRight, ChevronDown, FileCode, Folder as FolderIcon, Image as ImageIcon } from 'lucide-react';
-import { FileNode } from '../lib/fileSystem';
+import { FileNode, EDITABLE_FILE_RE } from '../lib/fileSystem';
 import { cn } from '../lib/utils';
 
 interface FileExplorerProps {
@@ -9,10 +9,12 @@ interface FileExplorerProps {
   onFileClick: (node: FileNode) => void;
   activePath: string | null;
   completedFiles?: Record<string, 'completed' | 'pending'>;
+  /** Project id prefix for status keys; statuses are hidden until it is known. */
+  statusPrefix?: string | null;
   unsavedFiles?: Record<string, boolean>;
 }
 
-export const FileExplorer: React.FC<FileExplorerProps> = ({ tree, onToggleDir, onFileClick, activePath, completedFiles = {}, unsavedFiles = {} }) => {
+export const FileExplorer: React.FC<FileExplorerProps> = ({ tree, onToggleDir, onFileClick, activePath, completedFiles = {}, statusPrefix = null, unsavedFiles = {} }) => {
   const renderTree = (nodes: FileNode[], level = 0) => {
     return nodes.map(node => {
       if (node.kind === 'directory') {
@@ -33,15 +35,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({ tree, onToggleDir, o
           </div>
         );
       } else {
-        const isHtml = node.name.endsWith('.html') || node.name.endsWith('.htm');
-        const isMarkdown = node.name.endsWith('.md');
-        const isSupportedFile = isHtml || isMarkdown;
-        const isImage = /\.(jpg|jpeg|png|gif|svg|webp)$/i.test(node.name);
-        
+        const isSupportedFile = EDITABLE_FILE_RE.test(node.name);
+        const isImage = /\.(jpg|jpeg|png|gif|svg|webp|avif)$/i.test(node.name);
+        const status = statusPrefix ? completedFiles[statusPrefix + node.path] : undefined;
+
         let statusColor = "text-slate-400 dark:text-slate-500"; // default gray (not worked on)
         if (isSupportedFile) {
-            if (completedFiles[node.path] === 'completed') statusColor = "text-emerald-500 dark:text-emerald-400"; // green
-            else if (completedFiles[node.path] === 'pending') statusColor = "text-orange-500 dark:text-orange-400"; // orange
+            if (status === 'completed') statusColor = "text-emerald-500 dark:text-emerald-400"; // green
+            else if (status === 'pending') statusColor = "text-orange-500 dark:text-orange-400"; // orange
         }
         
         const isUnsaved = isSupportedFile && unsavedFiles[node.path];

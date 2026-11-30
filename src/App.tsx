@@ -1,10 +1,29 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Settings, Sun, Moon, Zap, ArrowRight, Folder, FolderOpen, Check, Info, X, ExternalLink, Key, RotateCcw, Save, SaveAll, Copy } from 'lucide-react';
 import { cn } from './lib/utils';
 import { FileExplorer } from './components/FileExplorer';
-import { Editor, EditorRef } from './components/Editor';
-import { FileNode, saveProjectHandle, getProjectHandle, verifyPermission, buildFileTree } from './lib/fileSystem';
+import { Editor, EditorRef, FileStatus } from './components/Editor';
+import { FileNode, saveProjectHandle, getProjectHandle, getProjectId, verifyPermission, buildFileTree, EDITABLE_FILE_RE } from './lib/fileSystem';
 import { ProviderDropdown } from './components/ProviderDropdown';
+import { EMPTY_KEYS, loadApiKeys, saveApiKeys } from './lib/keyStore';
+
+const readJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+};
+
+/** Status entries saved before v1.3 had no project id; give them to the first project opened. */
+const adoptLegacyStatuses = (statuses: Record<string, FileStatus>, projectId: string) => {
+  if (localStorage.getItem('legacyStatusesAdopted')) return statuses;
+  localStorage.setItem('legacyStatusesAdopted', '1');
+  const next: Record<string, FileStatus> = {};
+  for (const [k, v] of Object.entries(statuses)) next[k.includes('::') ? k : `${projectId}::${k}`] = v;
+  return next;
+};
 
 type AIProvider = 'gemini' | 'openai' | 'anthropic';
 
@@ -34,43 +53,57 @@ interface Tab {
 export default function App() {
   const [isLanding, setIsLanding] = useState(true);
   const [isSetup, setIsSetup] = useState(true);
-  const [isDarkMode, setIsDarkMode] = useState(true);
-  
+  const [isDarkMode, setIsDarkMode] = useState(() => readJson('darkMode', true));
+
   const [projectDirHandle, setProjectDirHandle] = useState<any>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
   const [fileTree, setFileTree] = useState<FileNode[]>([]);
   const [openTabs, setOpenTabs] = useState<Tab[]>([]);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
 
   const [aiProvider, setAiProvider] = useState<AIProvider>('gemini');
-  const [apiKeys, setApiKeys] = useState<Record<string, string>>(() => {
-    const saved = localStorage.getItem('apiKeys');
-    return saved ? JSON.parse(saved) : {
-      gemini: process.env.GEMINI_API_KEY || '',
-      openai: '',
-      anthropic: ''
-    };
-  });
-  
+  const [apiKeys, setApiKeys] = useState<Record<string, string>>(EMPTY_KEYS);
+  const [keysLoaded, setKeysLoaded] = useState(false);
+
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [tempApiKeys, setTempApiKeys] = useState(apiKeys);
-  const [isAutoSaveEnabled, setIsAutoSaveEnabled] = useState(true);
-  const [altTextMemory, setAltTextMemory] = useState<Record<string, string>>(() => {
-      const saved = localStorage.getItem('altTextMemory');
-      return saved ? JSON.parse(saved) : {};
-  });
-  
-  const [completedFiles, setCompletedFiles] = useState<Record<string, 'completed' | 'pending'>>(() => {
-      const saved = localStorage.getItem('completedFiles');
-      return saved ? JSON.parse(saved) : {};
-  });
-  
+  const [isAutoSaveEnabled, setIsAutoSaveEnabled] = useState(() => readJson('autoSaveEnabled', true));
+  const [altTextMemory, setAltTextMemory] = useState<Record<string, string>>(() => readJson('altTextMemory', {}));
+
+  const [completedFiles, setCompletedFiles] = useState<Record<string, FileStatus>>(() => readJson('completedFiles', {}));
+
   const [unsavedFiles, setUnsavedFiles] = useState<Record<string, boolean>>({});
-  
-  const [autoSwitchEnabled, setAutoSwitchEnabled] = useState(false);
+
+  const [autoSwitchEnabled, setAutoSwitchEnabled] = useState(() => readJson('autoSwitchEnabled', false));
 
   useEffect(() => {
-      localStorage.setItem('apiKeys', JSON.stringify(apiKeys));
-  }, [apiKeys]);
+      loadApiKeys().then((keys) => {
+          setApiKeys(keys);
+          setKeysLoaded(true);
+      });
+  }, []);
+
+  useEffect(() => {
+      if (keysLoaded) saveApiKeys(apiKeys);
+  }, [apiKeys, keysLoaded]);
+
+  useEffect(() => { localStorage.setItem('darkMode', JSON.stringify(isDarkMode)); }, [isDarkMode]);
+  useEffect(() => { localStorage.setItem('autoSaveEnabled', JSON.stringify(isAutoSaveEnabled)); }, [isAutoSaveEnabled]);
+  useEffect(() => { localStorage.setItem('autoSwitchEnabled', JSON.stringify(autoSwitchEnabled)); }, [autoSwitchEnabled]);
+
+  useEffect(() => {
+      if (!projectDirHandle) {
+          setProjectId(null);
+          return;
+      }
+      let cancelled = false;
+      getProjectId(projectDirHandle).then((id) => {
+          if (cancelled) return;
+          setCompletedFiles((prev) => adoptLegacyStatuses(prev, id));
+          setProjectId(id);
+      });
+      return () => { cancelled = true; };
+  }, [projectDirHandle]);
 
   useEffect(() => {
       localStorage.setItem('altTextMemory', JSON.stringify(altTextMemory));
@@ -86,10 +119,24 @@ export default function App() {
   
   const editorsRef = useRef<Record<string, EditorRef>>({});
 
-  const showToast = (message: string, type: 'info' | 'success' | 'error' = 'info') => {
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((message: string, type: 'info' | 'success' | 'error' = 'info') => {
       setToast({ message, type });
-      setTimeout(() => setToast(null), 4000);
-  };
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const handleUnsavedChange = useCallback((path: string, isUnsaved: boolean) => {
+      setUnsavedFiles(prev => {
+          if (!!prev[path] === isUnsaved) return prev;
+          const next = { ...prev };
+          if (isUnsaved) next[path] = true;
+          else delete next[path];
+          return next;
+      });
+  }, []);
+
+  const unsavedCount = Object.values(unsavedFiles).filter(Boolean).length;
 
   useEffect(() => {
     if (isDarkMode) {
@@ -129,20 +176,22 @@ export default function App() {
       return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [unsavedFiles]);
 
+  // Unsaved changes are confirmed by the "Open a new project?" popover before this runs.
   const openProject = async () => {
-      const hasUnsaved = Object.values(unsavedFiles).some(v => v);
-      if (hasUnsaved && !window.confirm("You have unsaved files. Are you sure you want to open a new project? Unsaved changes will be lost.")) {
-          return;
-      }
       try {
           const dirHandle = await (window as any).showDirectoryPicker();
           await saveProjectHandle(dirHandle);
+          setOpenTabs([]);
+          setActiveTabPath(null);
+          setUnsavedFiles({});
+          setNeedsPermission(false);
           setProjectDirHandle(dirHandle);
           await loadFileTree(dirHandle);
           setIsSetup(false);
           setShowOpenConfirm(false);
       } catch (e) {
-          console.error(e);
+          // The user cancelled the folder picker.
+          setShowOpenConfirm(false);
       }
   };
 
@@ -163,14 +212,6 @@ export default function App() {
       setIsSetup(false);
   };
 
-  const handleCloseProject = () => {
-      setProjectDirHandle(null);
-      setFileTree([]);
-      setOpenTabs([]);
-      setActiveTabPath(null);
-      setIsSetup(true);
-  };
-
   const handleToggleDir = (path: string) => {
       const toggleNode = (nodes: FileNode[]): FileNode[] => {
           return nodes.map(n => {
@@ -187,7 +228,7 @@ export default function App() {
   };
 
   const handleFileClick = async (node: FileNode) => {
-      if (!node.name.endsWith('.html') && !node.name.endsWith('.htm')) {
+      if (!EDITABLE_FILE_RE.test(node.name)) {
           return;
       }
       
@@ -200,6 +241,10 @@ export default function App() {
 
   const closeTab = (path: string, e: React.MouseEvent) => {
       e.stopPropagation();
+      if (unsavedFiles[path] && !window.confirm(`${path.split('/').pop()} has unsaved changes. Close it and discard them?`)) {
+          return;
+      }
+      handleUnsavedChange(path, false);
       const newTabs = openTabs.filter(t => t.path !== path);
       setOpenTabs(newTabs);
       if (activeTabPath === path) {
@@ -375,13 +420,15 @@ export default function App() {
              <div className="relative group w-full">
                  <button aria-label="Save All Files" disabled={!activeTab} onClick={async () => {
                      let savedCount = 0;
+                     let failedCount = 0;
                      for (const path of Object.keys(editorsRef.current)) {
                          if (unsavedFiles[path]) {
-                             await editorsRef.current[path]?.saveFile();
-                             savedCount++;
+                             if (await editorsRef.current[path]?.saveFile()) savedCount++;
+                             else failedCount++;
                          }
                      }
-                     if (savedCount > 0) showToast(`All ${savedCount} files saved.`, "success");
+                     if (failedCount > 0) showToast(`${savedCount} saved, ${failedCount} not saved.`, "error");
+                     else if (savedCount > 0) showToast(`${savedCount} file${savedCount === 1 ? '' : 's'} saved.`, "success");
                      else showToast("No unsaved files to save.", "info");
                  }} className="w-full aspect-square flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition-colors disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
                     <SaveAll className="w-5 h-5" aria-hidden="true" />
@@ -412,7 +459,10 @@ export default function App() {
               </div>
               {showOpenConfirm && (
                   <div role="alertdialog" aria-modal="true" aria-label="Confirm Open Project" className="absolute left-16 bottom-0 ml-2 w-48 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl rounded-xl p-3 z-[9999] animate-fade-in">
-                      <p className="text-sm text-slate-800 dark:text-slate-200 font-bold mb-3">Open a new project?</p>
+                      <p className="text-sm text-slate-800 dark:text-slate-200 font-bold mb-1">Open a new project?</p>
+                      <p className={cn("text-xs mb-3", unsavedCount > 0 ? "text-red-600 dark:text-red-400 font-medium" : "text-slate-500 dark:text-slate-400")}>
+                          {unsavedCount > 0 ? `${unsavedCount} file${unsavedCount === 1 ? ' has' : 's have'} unsaved changes that will be lost.` : 'Open tabs will be closed.'}
+                      </p>
                       <div className="flex gap-2">
                           <button autoFocus onClick={() => setShowOpenConfirm(false)} className="flex-1 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none">Cancel</button>
                           <button onClick={openProject} className="flex-1 py-1.5 text-xs font-medium bg-indigo-600 rounded-lg text-white focus:ring-2 focus:ring-indigo-500 outline-none">Confirm</button>
@@ -458,7 +508,7 @@ export default function App() {
                <div className="h-12 flex items-center px-4 font-bold text-xs tracking-wider text-slate-500 uppercase border-b border-slate-200 dark:border-slate-800 shrink-0">
                    Explorer
                </div>
-               <FileExplorer tree={fileTree} onToggleDir={handleToggleDir} onFileClick={handleFileClick} activePath={activeTabPath} completedFiles={completedFiles} unsavedFiles={unsavedFiles} />
+               <FileExplorer tree={fileTree} onToggleDir={handleToggleDir} onFileClick={handleFileClick} activePath={activeTabPath} completedFiles={completedFiles} statusPrefix={projectId ? `${projectId}::` : null} unsavedFiles={unsavedFiles} />
            </div>
 
            <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-white dark:bg-[#0B0F19]">
@@ -485,7 +535,7 @@ export default function App() {
                </div>
 
                {/* Editor area */}
-               {openTabs.length > 0 ? (
+               {openTabs.length > 0 && projectId ? (
                    openTabs.map(tab => (
                        <div key={tab.path} className={activeTabPath === tab.path ? "flex-1 overflow-hidden relative" : "hidden"}>
                            <Editor 
@@ -495,8 +545,9 @@ export default function App() {
                                }}
                                filePath={tab.path}
                                fileHandle={tab.handle} 
-                               projectDirHandle={projectDirHandle} 
-                               apiKeys={apiKeys} 
+                               projectDirHandle={projectDirHandle}
+                               projectId={projectId}
+                               apiKeys={apiKeys}
                                aiProvider={aiProvider} 
                                showToast={showToast} 
                                isAutoSaveEnabled={isAutoSaveEnabled} 
@@ -505,15 +556,7 @@ export default function App() {
                                setAltTextMemory={setAltTextMemory}
                                completedFiles={completedFiles}
                                setCompletedFiles={setCompletedFiles}
-                               onUnsavedChange={(isUnsaved) => {
-                                   setUnsavedFiles(prev => {
-                                       if (prev[tab.path] === isUnsaved) return prev;
-                                       const next = { ...prev };
-                                       if (isUnsaved) next[tab.path] = true;
-                                       else delete next[tab.path];
-                                       return next;
-                                   });
-                               }}
+                               onUnsavedChange={handleUnsavedChange}
                            />
                        </div>
                    ))
@@ -617,7 +660,11 @@ export default function App() {
                      </section>
                  </div>
                   <footer className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3 shrink-0">
-                      <button autoFocus onClick={() => setIsSettingsOpen(false)} className="px-6 py-2.5 rounded-xl font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Close</button>
+                      <button autoFocus onClick={() => {
+                          const unsavedKey = (Object.keys(PROVIDERS) as AIProvider[]).find(p => (tempApiKeys[p] || '') !== (apiKeys[p] || ''));
+                          if (unsavedKey && !window.confirm(`Your ${PROVIDERS[unsavedKey].name} key change was not saved. Close Settings and discard it?`)) return;
+                          setIsSettingsOpen(false);
+                      }} className="px-6 py-2.5 rounded-xl font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Close</button>
                   </footer>
              </div>
          </div>
