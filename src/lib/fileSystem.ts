@@ -9,12 +9,39 @@ export interface FileNode {
   isOpen?: boolean; // For directory tree UI
 }
 
+export const EDITABLE_FILE_RE = /\.(html?|md|markdown)$/i;
+export const isMarkdownFile = (name: string) => /\.(md|markdown)$/i.test(name);
+
+// Folders that never hold source pages and can be huge.
+const SKIPPED_DIRS = new Set([
+  'node_modules', '.git', '.svn', '.hg', '.next', '.nuxt', '.svelte-kit', '.cache',
+  '.turbo', '.parcel-cache', '.vercel', '.netlify', 'dist', 'coverage', 'vendor', 'bower_components',
+]);
+
 export const saveProjectHandle = async (handle: any) => {
   await set('projectDirHandle', handle);
 };
 
 export const getProjectHandle = async (): Promise<any | null> => {
   return await get('projectDirHandle');
+};
+
+/**
+ * A stable id for a project folder, so saved statuses and alt-text memory
+ * from one project never show up in another project.
+ */
+export const getProjectId = async (handle: any): Promise<string> => {
+  const known: { id: string; handle: any }[] = (await get('projectIds')) || [];
+  for (const entry of known) {
+    try {
+      if (await entry.handle.isSameEntry(handle)) return entry.id;
+    } catch {
+      // Stale handle: skip it.
+    }
+  }
+  const id = crypto.randomUUID();
+  await set('projectIds', [...known, { id, handle }]);
+  return id;
 };
 
 export const verifyPermission = async (fileHandle: any, readWrite: boolean = false) => {
@@ -32,69 +59,130 @@ export const verifyPermission = async (fileHandle: any, readWrite: boolean = fal
   return false;
 };
 
-export const buildFileTree = async (dirHandle: any, currentPath = ''): Promise<FileNode[]> => {
+export const buildFileTree = async (dirHandle: any, currentPath = '', openDirs?: Set<string>): Promise<FileNode[]> => {
   const nodes: FileNode[] = [];
   for await (const entry of dirHandle.values()) {
     const nodePath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
-    
-    // Skip node_modules, .git, .next, dist to avoid hanging
-    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.next' || entry.name === 'dist') {
-        continue;
-    }
 
     if (entry.kind === 'file') {
       nodes.push({ name: entry.name, kind: 'file', path: nodePath, handle: entry });
-    } else if (entry.kind === 'directory') {
-      // We don't recursively load all children to save performance, 
-      // but for a small project we could. 
-      // Instead, we just mark it as a directory, and UI can lazy-load or we just load it.
-      // Let's load 1 level deep or just load all for small static projects.
-      const children = await buildFileTree(entry, nodePath);
-      nodes.push({ name: entry.name, kind: 'directory', path: nodePath, handle: entry, children, isOpen: false });
+    } else if (entry.kind === 'directory' && !SKIPPED_DIRS.has(entry.name)) {
+      const children = await buildFileTree(entry, nodePath, openDirs);
+      nodes.push({ name: entry.name, kind: 'directory', path: nodePath, handle: entry, children, isOpen: openDirs?.has(nodePath) ?? false });
     }
   }
-  
-  // Sort directories first, then files
+
   nodes.sort((a, b) => {
-      if (a.kind === b.kind) return a.name.localeCompare(b.name);
-      return a.kind === 'directory' ? -1 : 1;
+    if (a.kind === b.kind) return a.name.localeCompare(b.name);
+    return a.kind === 'directory' ? -1 : 1;
   });
 
   return nodes;
 };
 
-export const resolveImagePath = async (rootHandle: any, relativePath: string): Promise<File | null> => {
-    try {
-        let parts = relativePath.split('/').filter(p => p !== '.' && p !== '');
-        
-        let currentHandle = rootHandle;
-        
-        // Handle absolute paths by trying to find them from root
-        if (relativePath.startsWith('/')) {
-             parts = relativePath.substring(1).split('/').filter(p => p !== '.' && p !== '');
-        }
-
-        for (let i = 0; i < parts.length; i++) {
-            const part = decodeURIComponent(parts[i]);
-            
-            // If it's the last part, it's a file
-            if (i === parts.length - 1) {
-                const fileHandle = await currentHandle.getFileHandle(part);
-                return await fileHandle.getFile();
-            } else {
-                // Ignore ".." by just continuing from root for now (a robust resolve is tricky, 
-                // but usually web paths match the dev server root which is the project root)
-                if (part === '..') {
-                    // For simplicity, we just reset to root if they go up, or ignore.
-                    // A proper implementation would need the current file's directory handle.
-                    currentHandle = rootHandle; 
-                } else {
-                    currentHandle = await currentHandle.getDirectoryHandle(part);
-                }
-            }
-        }
-    } catch (e) {
-        console.warn(`Could not resolve image path: ${relativePath}`, e);
+export const collectOpenDirs = (nodes: FileNode[], acc = new Set<string>()) => {
+  for (const n of nodes) {
+    if (n.kind === 'directory') {
+      if (n.isOpen) acc.add(n.path);
+      if (n.children) collectOpenDirs(n.children, acc);
     }
+  }
+  return acc;
+};
+
+export type ResolvedImage =
+  | { status: 'found'; file: File; key: string }
+  | { status: 'remote'; key: string }
+  | { status: 'missing'; key: string | null };
+
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** Join `relative` onto `baseSegments`, resolving "." and "..". Returns null if it climbs above the root. */
+const joinSegments = (baseSegments: string[], relative: string): string[] | null => {
+  const out = [...baseSegments];
+  for (const raw of relative.split('/')) {
+    const part = safeDecode(raw);
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out;
+};
+
+const getFileAt = async (rootHandle: any, segments: string[]): Promise<File | null> => {
+  if (segments.length === 0) return null;
+  try {
+    let dir = rootHandle;
+    for (const part of segments.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+    const fileHandle = await dir.getFileHandle(segments[segments.length - 1]);
+    return await fileHandle.getFile();
+  } catch {
     return null;
-}
+  }
+};
+
+const dataUriToFile = (uri: string): File | null => {
+  const m = uri.match(/^data:([^;,]+)?((?:;[^;,]*)*?)(;base64)?,(.*)$/is);
+  if (!m) return null;
+  const mime = m[1] || 'application/octet-stream';
+  try {
+    let bytes: Uint8Array;
+    if (m[3]) {
+      const bin = atob(m[4].replace(/\s/g, ''));
+      bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    } else {
+      bytes = new TextEncoder().encode(safeDecode(m[4]));
+    }
+    return new File([bytes], 'inline-image', { type: mime });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Find the image an `src` points to.
+ * Relative paths are resolved from the page's own folder first (as a browser would),
+ * then from the project root. Root-relative paths ("/img/a.png") resolve from the project root.
+ * `key` is a project-relative identifier used for alt-text memory.
+ */
+export const resolveImagePath = async (rootHandle: any, pagePath: string, src: string): Promise<ResolvedImage> => {
+  const trimmed = src.trim();
+  if (/^data:/i.test(trimmed)) {
+    const file = dataUriToFile(trimmed);
+    return file ? { status: 'found', file, key: '' } : { status: 'missing', key: null };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('//')) {
+    return { status: 'remote', key: trimmed };
+  }
+
+  const clean = trimmed.split(/[?#]/)[0];
+  if (!clean) return { status: 'missing', key: null };
+
+  const pageDir = pagePath.split('/').slice(0, -1);
+  const candidates: string[][] = [];
+  if (clean.startsWith('/')) {
+    const fromRoot = joinSegments([], clean);
+    if (fromRoot) candidates.push(fromRoot);
+  } else {
+    const fromPage = joinSegments(pageDir, clean);
+    if (fromPage) candidates.push(fromPage);
+    const fromRoot = joinSegments([], clean);
+    if (fromRoot && (!fromPage || fromRoot.join('/') !== fromPage.join('/'))) candidates.push(fromRoot);
+  }
+
+  for (const segments of candidates) {
+    const file = await getFileAt(rootHandle, segments);
+    if (file) return { status: 'found', file, key: segments.join('/') };
+  }
+  return { status: 'missing', key: candidates[0]?.join('/') ?? null };
+};
