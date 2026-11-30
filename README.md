@@ -18,7 +18,7 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 ## ✨ Features
 
 - **Available on macOS, Windows & Linux:** A truly cross-platform app to empower your workflow wherever you are.
-- **Project-Wide IDE Layout:** Select your entire project folder and manage all HTML/HTM files dynamically from a sleek, Visual Studio-style 3-column static file explorer.
+- **Project-Wide IDE Layout:** Select your entire project folder and manage all HTML and Markdown files from a sleek, Visual Studio-style 3-column layout. Refresh the file list at any time, or filter it to show only pages.
 - **Multi-File Tabbed Editor:** Open multiple HTML files simultaneously and easily navigate between them via tabs.
 - **Session Restoration:** Automatically jump back into your last opened project on app restart.
 - **Auto-Save & In-Place Seamless Saves:** Background 5-minute auto-save keeps your progress safe. You can also save in-place, save a copy, or restore the original file from the sidebar.
@@ -26,9 +26,15 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
   - <img src="https://cdn.simpleicons.org/googlegemini/8E75B2" width="16" height="16" align="center" alt="Gemini Logo" /> Google Gemini
   - <img src="https://cdn.simpleicons.org/openai/412991" width="16" height="16" align="center" alt="ChatGPT Logo" /> OpenAI ChatGPT
   - <img src="https://cdn.simpleicons.org/anthropic/D97757" width="16" height="16" align="center" alt="Claude Logo" /> Anthropic Claude
+- **Key Testing & Model Choice:** Check that an API key works with one click (no tokens used) and pick which model each provider uses.
 - **Smart Auto-Switching:** If your active model runs out of quota (429 rate limit), the app automatically switches to your next configured API key to prevent workflow interruption. (Requires 2+ keys saved).
-- **Intelligent Alt-Text Memory:** The app seamlessly remembers your generated alt-texts and permanently associates them with the image's filename. If that same image is detected anywhere else, the app instantly pre-fills the input box, preventing redundant API calls and manual copying.
-- **Privacy-First Local Processing:** Your project files are parsed entirely locally. Only the specific images being processed are securely sent to the AI vision models as base64 strings.
+- **Context-Aware Alt Text:** The AI sees what a visitor sees around each image: the page title, nearest heading, figure caption, link destination and nearby text. Linked images get alt text that says where the link goes. Choose the length, language and your own house style in Settings, and see exactly what is sent with each image.
+- **Batch Drafts & Review:** Draft alt text for every image missing it in one click. Nothing is written until you review each draft or apply them all, and a single undo reverses the batch.
+- **Project Report:** Scan the whole project for missing, decorative and suspicious alt text (file names, generic words, "image of…"), jump straight to any image, and export the results as CSV.
+- **Intelligent Alt-Text Memory:** The app remembers the alt text you write for each image in your project. When the same image appears on another page without alt text, the box is pre-filled for you, saving API calls and copying.
+- **Decorative Images:** Mark purely decorative images with an empty `alt=""` so screen readers skip them.
+- **Keyboard Shortcuts & Undo:** Update & Next, Generate, move between images and save without leaving the keyboard, with undo and redo for every alt-text change.
+- **Privacy-First Local Processing:** Your project files are parsed entirely locally. Only the image being described (and, if you allow it, a little of the surrounding page text) is sent to the AI provider you choose. API keys are encrypted with your operating system's keychain.
 - **Live Code Preview:** See exactly where your images exist in your HTML with real-time, auto-scrolling syntax highlighting with automatic long-line text wrapping.
 - **Accessibility & UX:** Fully accessible with custom hover tooltips, screen-reader polite announcements, WCAG AA compliant contrast ratios, and a beautiful Dark/Light mode UI.
 
@@ -38,10 +44,46 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 
 1. **Configure Provider:** Enter the API Key for your preferred AI provider in the setup screen or Settings. The AI dropdowns will dynamically only show providers you have configured keys for.
 2. **Open Project Folder:** Select your website's root folder. The IDE will automatically scan and build a file tree.
-3. **Select HTML Files:** Click any `.html` file from the explorer to open it in a new tab.
+3. **Select Pages:** Click any `.html` or `.md` file in the explorer to open it in a new tab, or open the **Project Report** to see every image that still needs attention.
 4. **Generate & Update:** The app displays the image and surrounding code context. Click **Generate with AI** to let the AI analyze the image, or write it manually. Click **Update & Next** to seamlessly inject the `alt` attribute back into your local file.
 
 ## 📝 Changelog
+
+### v1.3.5
+**New features**
+- **Feature:** Project Report. Scan every page for missing, decorative and suspicious alt text (file names, generic words such as "image", text starting "photo of…", or very long descriptions), see line numbers, jump straight to any image, and export a CSV.
+- **Feature:** Batch drafts. "Draft all missing" writes AI drafts for every image without alt text in the open file, reusing alt-text memory first so you don't pay for repeats. Review each draft with Update & Next, or "Apply all drafts" in one step.
+- **Feature:** Context-aware AI. The AI now receives the page title, nearest heading, figure caption, link destination and nearby text, so linked images describe where the link goes and captions aren't repeated. A "What the AI sees" panel shows exactly what is sent.
+- **Feature:** New "Alt-text style" settings: length (short or detailed), language (matches the page by default), house-style notes, and a switch to turn page context off.
+- **Feature:** "Mark Decorative" button for images that should have an empty `alt=""`.
+- **Feature:** Test an API key with one click (no tokens used) and choose which model each provider uses.
+- **Feature:** Keyboard shortcuts: Cmd/Ctrl+Enter (Update & Next), Cmd/Ctrl+G (Generate), Alt+↑/↓ (previous/next image), Cmd/Ctrl+S (save), plus undo and redo (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z) for every alt-text change.
+- **Feature:** Explorer "Refresh" button and a "Pages only" filter.
+- **Feature:** Character counter on the alt-text box, highlighting text over 125 characters.
+- **Enhancement:** Anthropic Claude now uses Claude Haiku 5.5 (the previous Claude model was retired).
+- **Enhancement:** SVGs and very large images are converted and resized automatically before they are sent to the AI.
+- **Enhancement:** Builds for both Apple Silicon and Intel Macs, and for both x64 and ARM Linux.
+- **Enhancement:** Installers are about half the size of v1.2.5 (for example, 125 MB instead of 247 MB for the Mac download).
+
+**Security**
+- **Security:** API keys are now encrypted with your operating system's keychain. Keys saved by earlier versions move over automatically.
+- **Security:** AI-generated alt text is fully escaped before it is written, so text in an image can no longer inject code into your HTML.
+- **Security:** Hardened desktop app: web security and sandboxing switched on, a strict Content-Security-Policy, navigation away from the app blocked, and unneeded permissions denied.
+- **Security:** Removed unused packages and upgraded Electron to version 45. The app now ships with no known vulnerable dependencies.
+
+**Fixes**
+- **Fix:** Markdown files can now actually be opened from the explorer.
+- **Fix:** An AI result no longer lands on the wrong image if you move on while it is generating.
+- **Fix:** Closing a tab with unsaved changes now asks first, and opening a new project closes the previous project's tabs.
+- **Fix:** Auto-save now really runs every 5 minutes (and only when something changed).
+- **Fix:** Before saving, the app checks whether another program changed the file, and never silently overwrites those changes.
+- **Fix:** "Restore Original" now returns to the version you opened, not the last save.
+- **Fix:** Image paths are resolved from the page's own folder, with support for `../`, `?v=` query strings, `#` fragments, spaces (`%20`) and embedded `data:` images. Images hosted online are clearly labelled.
+- **Fix:** Images inside HTML comments, scripts and code blocks are ignored, `data-src` is no longer mistaken for `src`, and self-closing `<img />` tags keep their `/`.
+- **Fix:** File statuses and alt-text memory are now kept separately for each project, and memory never replaces alt text that is already in the file. (Statuses saved by earlier versions are given to the first project you open after updating.)
+- **Fix:** Theme, auto-save and auto-switch settings are remembered between launches, and Settings warns before discarding an unsaved key.
+- **Accessibility Fix:** The file explorer, switches and buttons are fully keyboard-accessible and properly labelled.
+- **Under the hood:** Added automated tests and continuous integration that check every change.
 
 ### v1.2.5
 - **Feature:** Added full support for Markdown (`.md`) files to automatically detect and parse standard markdown images `![alt](src)`.
@@ -130,10 +172,20 @@ npm run build
 ```
 This will generate a `dist` folder containing the compiled app, ready to be hosted on Vercel, Netlify, or any static file server.
 
-### Desktop App Conversion (Electron / Tauri)
-Alt-Tag Studio is designed to be highly portable and operates perfectly within Chromium wrappers since it relies on modern browser APIs (like the File System Access API). 
-If you want to package this into a standalone macOS/Windows app, you can easily wrap the Vite build in **Electron** or **Tauri**. 
-*(Note: Be sure to handle API key persistence using electron-store or Tauri plugins if transitioning away from the browser's local state).*
+### Desktop App (Electron)
+The desktop app wraps the Vite build in Electron. Build installers with:
+```bash
+npm run electron:build        # macOS (.dmg, Apple Silicon and Intel)
+npm run electron:build:win    # Windows (x64 installer)
+npm run electron:build:linux  # Linux (AppImage and .deb, x64 and ARM)
+```
+Installers are written to the `release` folder.
+
+### Checks
+```bash
+npm run lint   # type-check
+npm test       # unit tests
+```
 
 ---
 
