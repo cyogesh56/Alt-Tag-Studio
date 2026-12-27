@@ -6,7 +6,6 @@ export interface FileNode {
   path: string;
   handle: any; // FileSystemFileHandle | FileSystemDirectoryHandle
   children?: FileNode[];
-  isOpen?: boolean; // For directory tree UI
 }
 
 export const EDITABLE_FILE_RE = /\.(html?|md|markdown)$/i;
@@ -44,6 +43,31 @@ export const getProjectId = async (handle: any): Promise<string> => {
   return id;
 };
 
+export interface RecentProject {
+  id: string;
+  name: string;
+  handle: any;
+  openedAt: number;
+}
+
+export const getRecentProjects = async (): Promise<RecentProject[]> => (await get('recentProjects')) || [];
+
+export const rememberProject = async (id: string, handle: any): Promise<RecentProject[]> => {
+  const others = (await getRecentProjects()).filter((r) => r.id !== id);
+  const next = [{ id, name: handle.name, handle, openedAt: Date.now() }, ...others].slice(0, 6);
+  await set('recentProjects', next);
+  return next;
+};
+
+/** Every editable page in the tree, in display order. */
+export const flattenPages = (nodes: FileNode[], out: FileNode[] = []) => {
+  for (const n of nodes) {
+    if (n.kind === 'directory') flattenPages(n.children ?? [], out);
+    else if (EDITABLE_FILE_RE.test(n.name)) out.push(n);
+  }
+  return out;
+};
+
 export const verifyPermission = async (fileHandle: any, readWrite: boolean = false) => {
   const options = { mode: readWrite ? 'readwrite' : 'read' };
   if ((await fileHandle.queryPermission(options)) === 'granted') {
@@ -59,7 +83,7 @@ export const verifyPermission = async (fileHandle: any, readWrite: boolean = fal
   return false;
 };
 
-export const buildFileTree = async (dirHandle: any, currentPath = '', openDirs?: Set<string>): Promise<FileNode[]> => {
+export const buildFileTree = async (dirHandle: any, currentPath = ''): Promise<FileNode[]> => {
   const nodes: FileNode[] = [];
   for await (const entry of dirHandle.values()) {
     const nodePath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
@@ -67,8 +91,8 @@ export const buildFileTree = async (dirHandle: any, currentPath = '', openDirs?:
     if (entry.kind === 'file') {
       nodes.push({ name: entry.name, kind: 'file', path: nodePath, handle: entry });
     } else if (entry.kind === 'directory' && !SKIPPED_DIRS.has(entry.name)) {
-      const children = await buildFileTree(entry, nodePath, openDirs);
-      nodes.push({ name: entry.name, kind: 'directory', path: nodePath, handle: entry, children, isOpen: openDirs?.has(nodePath) ?? false });
+      const children = await buildFileTree(entry, nodePath);
+      nodes.push({ name: entry.name, kind: 'directory', path: nodePath, handle: entry, children });
     }
   }
 
@@ -78,16 +102,6 @@ export const buildFileTree = async (dirHandle: any, currentPath = '', openDirs?:
   });
 
   return nodes;
-};
-
-export const collectOpenDirs = (nodes: FileNode[], acc = new Set<string>()) => {
-  for (const n of nodes) {
-    if (n.kind === 'directory') {
-      if (n.isOpen) acc.add(n.path);
-      if (n.children) collectOpenDirs(n.children, acc);
-    }
-  }
-  return acc;
 };
 
 export type ResolvedImage =

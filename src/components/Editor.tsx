@@ -1,19 +1,26 @@
 import React, { useState, useEffect, useImperativeHandle, forwardRef, useMemo, useRef, useCallback } from 'react';
-import { Zap, RotateCcw, Save, SkipForward, SkipBack, Info, EyeOff, Undo2, Redo2, Sparkles, Square, CheckCheck } from 'lucide-react';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { tomorrow } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { CheckCheck, CircleCheck, Copy, GalleryHorizontal, LayoutGrid, MoreHorizontal, Redo2, RotateCcw, Sparkles, Square, Undo2 } from 'lucide-react';
 import { resolveImagePath, isMarkdownFile } from '../lib/fileSystem';
 import { parseImages, writeAltText, ImageRef, getImageContext, ImageContext } from '../lib/images';
 import { AIProviderId, AltTextPrefs, PROVIDER_ORDER, PreparedImage, QuotaError, buildPrompt, generateAltText, prepareImage } from '../lib/ai';
-import { ProviderDropdown } from './ProviderDropdown';
+import { auditContent, ImageAudit } from '../lib/audit';
+import { imageStatus } from '../lib/status';
+import { PROVIDERS } from '../lib/providers';
+import { isMac } from '../lib/platform';
+import { useEvent } from '../lib/useEvent';
+import { readJson, writeJson } from '../lib/storage';
+import { Button, IconButton, Segmented } from '../ui/controls';
+import { Menu, useFeedback } from '../ui/overlays';
+import { ProgressRing } from '../ui/status';
+import { CodePanel } from './CodePanel';
+import { Composer } from './Composer';
+import { Filmstrip } from './Filmstrip';
+import { ImageGrid } from './ImageGrid';
+import { Stage } from './Stage';
 
 export type FileStatus = 'completed' | 'pending';
-
-const PROVIDERS: Record<AIProviderId, { id: AIProviderId; name: string; iconSrc: string }> = {
-  gemini: { id: 'gemini', name: 'Google Gemini', iconSrc: './icons/gemini.svg?v=2' },
-  openai: { id: 'openai', name: 'OpenAI ChatGPT', iconSrc: './icons/openai.svg?v=2' },
-  anthropic: { id: 'anthropic', name: 'Anthropic Claude', iconSrc: './icons/anthropic.svg?v=2' },
-};
 
 const MEMORY_SEP = '::';
 const draftKey = (index: number, img: ImageRef) => `${index}|${img.originalSrc ?? ''}`;
@@ -25,7 +32,6 @@ interface EditorProps {
   projectId: string;
   apiKeys: Record<string, string>;
   aiProvider: string;
-  showToast: (msg: string, type: 'info' | 'success' | 'error') => void;
   isAutoSaveEnabled: boolean;
   autoSwitchEnabled: boolean;
   altTextMemory: Record<string, string>;
@@ -33,8 +39,17 @@ interface EditorProps {
   completedFiles: Record<string, FileStatus>;
   setCompletedFiles: React.Dispatch<React.SetStateAction<Record<string, FileStatus>>>;
   onUnsavedChange?: (path: string, isUnsaved: boolean) => void;
-  /** Only the visible editor responds to keyboard shortcuts. */
+  /** Shown in the workspace (others stay loaded in the background). */
+  isVisible: boolean;
+  /** Only the visible editor responds to keyboard shortcuts, and only when nothing covers it. */
   isActive: boolean;
+  /** Where the code view is drawn. */
+  codeSlot: HTMLElement | null;
+  /** Reports the page's images whenever they change. */
+  onAudit: (path: string, audit: ImageAudit) => void;
+  onConnect: () => void;
+  /** Called when every image here is handled. Returns a way to continue, if there is one. */
+  nextPage: () => { name: string; open: () => void } | null;
   /** Optional model override per provider. */
   providerModels: Partial<Record<string, string>>;
   altPrefs: AltTextPrefs;
@@ -49,6 +64,12 @@ export interface EditorRef {
   restoreOriginal: () => void;
   /** Current editor content, including unsaved changes. */
   getContent: () => string | undefined;
+  undo: () => void;
+  redo: () => void;
+  /** Write alt text for one image without moving to it (used by the report). */
+  applyAltAt: (index: number, alt: string) => void;
+  /** Ask the AI about one image and return the text without writing it. */
+  suggestAt: (index: number) => Promise<string | null>;
 }
 
 interface ImageState {
@@ -61,9 +82,11 @@ interface ImageState {
 const EMPTY_IMAGE: ImageState = { file: null, url: '', error: '', memoryKey: null };
 
 export const Editor = forwardRef<EditorRef, EditorProps>(({
-  filePath, fileHandle, projectDirHandle, projectId, apiKeys, aiProvider: defaultAiProvider, showToast,
-  isAutoSaveEnabled, autoSwitchEnabled, altTextMemory, setAltTextMemory, completedFiles, setCompletedFiles, onUnsavedChange, isActive, providerModels, altPrefs, jumpRequest,
+  filePath, fileHandle, projectDirHandle, projectId, apiKeys, aiProvider: defaultAiProvider,
+  isAutoSaveEnabled, autoSwitchEnabled, altTextMemory, setAltTextMemory, completedFiles, setCompletedFiles, onUnsavedChange, isVisible, isActive,
+  codeSlot, onAudit, onConnect, nextPage, providerModels, altPrefs, jumpRequest,
 }, ref) => {
+  const { toast: showToast, ask } = useFeedback();
   const isMarkdown = isMarkdownFile(fileHandle.name);
   const statusKey = `${projectId}${MEMORY_SEP}${filePath}`;
 
@@ -91,10 +114,14 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
   const batchStopRef = useRef(false);
 
+  const [view, setView] = useState<'focus' | 'grid'>(() => readJson('workspaceView', 'focus'));
+  const [flash, setFlash] = useState<{ index: number; nonce: number } | null>(null);
+
   // Bumped whenever the shown image changes, so late results for an old image are dropped.
   const imageTokenRef = useRef(0);
-  const activeTagRef = useRef<HTMLDivElement>(null);
 
+  // The latest content, readable immediately after an edit (state updates arrive a moment later).
+  const liveRef = useRef(content);
   const images = useMemo(() => (isLoaded ? parseImages(content, isMarkdown) : []), [content, isMarkdown, isLoaded]);
   const currentImg: ImageRef | undefined = images[currentIndex];
   const isDirty = isLoaded && content !== savedContent;
@@ -111,6 +138,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       const text = await file.text();
       if (cancelled) return;
       diskModifiedRef.current = file.lastModified;
+      liveRef.current = text;
       setContent(text);
       setOpenedContent(text);
       setSavedContent(text);
@@ -195,23 +223,11 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     };
   }, [imageIdentity, projectDirHandle, filePath, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    activeTagRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [currentIndex, isLoaded]);
-
   // ---- AI generation -------------------------------------------------------
-  const configuredProviders = useMemo(
-    () =>
-      PROVIDER_ORDER.reduce((acc, id) => {
-        if (apiKeys[id]?.trim()) acc[id] = PROVIDERS[id];
-        return acc;
-      }, {} as Record<string, (typeof PROVIDERS)[AIProviderId]>),
-    [apiKeys],
-  );
+  const configuredProviders = useMemo(() => PROVIDER_ORDER.filter((id) => apiKeys[id]?.trim()), [apiKeys]);
 
   useEffect(() => {
-    const ids = Object.keys(configuredProviders);
-    if (ids.length > 0 && !configuredProviders[localProvider]) setLocalProvider(ids[0]);
+    if (configuredProviders.length > 0 && !configuredProviders.includes(localProvider as AIProviderId)) setLocalProvider(configuredProviders[0]);
   }, [configuredProviders, localProvider]);
 
   const hasKey = (p: AIProviderId) => !!apiKeys[p]?.trim();
@@ -249,7 +265,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   const ensureProviderKey = () => {
     const start = localProvider as AIProviderId;
     if (hasKey(start) || (autoSwitchEnabled && PROVIDER_ORDER.some(hasKey))) return true;
-    showToast(`Please provide a ${PROVIDERS[start]?.name ?? 'provider'} API key in Settings.`, 'error');
+    showToast('Connect an AI provider to generate alt text.', 'info', { label: 'Connect', run: onConnect });
     return false;
   };
 
@@ -265,13 +281,39 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
         // Otherwise the user moved to another image and this result is dropped.
         setAltDraft(text);
         setIsLoadedFromMemory(false);
-        setIsAiDraft(false);
+        setIsAiDraft(true);
       }
     } catch (e: any) {
       if (isCurrent()) showToast(e?.message || 'Failed to connect to the AI provider.', 'error');
     } finally {
       if (isCurrent()) setIsGenerating(false);
     }
+  };
+
+  /** AI text for any image on the page, with errors shown as a notification. */
+  const suggestAt = async (index: number): Promise<{ text: string; memoryKey: string | null } | null> => {
+    const img = parseImages(liveRef.current, isMarkdown)[index];
+    if (!img?.originalSrc || !ensureProviderKey()) return null;
+    try {
+      const resolved = await resolveImagePath(projectDirHandle, filePath, img.originalSrc);
+      if (resolved.status !== 'found') {
+        showToast('This image is online or missing, so the AI cannot see it.', 'info');
+        return null;
+      }
+      const prepared = await prepareImage(resolved.file);
+      const text = await runGeneration(prepared, getImageContext(liveRef.current, img, isMarkdown), () => true);
+      return text === null ? null : { text, memoryKey: resolved.key ? `${projectId}${MEMORY_SEP}${resolved.key}` : null };
+    } catch (e: any) {
+      showToast(e?.message || 'Failed to connect to the AI provider.', 'error');
+      return null;
+    }
+  };
+
+  const draftOne = async (index: number) => {
+    const result = await suggestAt(index);
+    const img = parseImages(liveRef.current, isMarkdown)[index];
+    if (!result || !img) return;
+    setDrafts((d) => ({ ...d, [draftKey(index, img)]: result }));
   };
 
   // ---- Batch drafts --------------------------------------------------------
@@ -316,11 +358,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     } finally {
       setBatch(null);
     }
-    const parts = [`${made + fromMemory} draft${made + fromMemory === 1 ? '' : 's'} ready`];
+    const parts = [`${made + fromMemory} draft${made + fromMemory === 1 ? '' : 's'} ready to review`];
     if (fromMemory) parts.push(`${fromMemory} from memory`);
     if (skipped) parts.push(`${skipped} skipped (image online or not found)`);
     if (done < targets.length) parts.push(`${targets.length - done} not started`);
-    showToast(`${parts.join(' · ')}. Review each, or apply them all.`, made + fromMemory > 0 ? 'success' : 'info');
+    const count = made + fromMemory;
+    showToast(`${parts.join(' · ')}.`, count > 0 ? 'success' : 'info', count > 0 && view !== 'grid' ? { label: 'See all', run: () => changeView('grid') } : undefined);
   };
 
   const applyAllDrafts = () => {
@@ -340,7 +383,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       return copy;
     });
     commitContent(next);
-    showToast(`Applied ${readyDrafts.length} draft${readyDrafts.length === 1 ? '' : 's'}. Undo with ${modKey}Z if needed.`, 'success');
+    showToast(`Added ${readyDrafts.length} alt text${readyDrafts.length === 1 ? '' : 's'}.`, 'success', { label: 'Undo', run: undo });
   };
 
   // A draft finishing for the image you're looking at fills the empty box.
@@ -373,10 +416,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
               showToast(`${fileHandle.name} was changed outside Alt-Tag Studio. Auto-save skipped it.`, 'error');
               return false;
             }
-            const overwrite = window.confirm(
-              `${fileHandle.name} was changed by another program since it was opened here.\n\nOverwrite those changes with the version in Alt-Tag Studio?`,
-            );
-            if (!overwrite) return false;
+            const choice = await ask({
+              title: `Overwrite ${fileHandle.name}?`,
+              body: 'Another program changed this file after you opened it here. Overwriting replaces those changes.',
+              choices: [{ id: 'overwrite', label: 'Overwrite', danger: true }],
+            });
+            if (choice !== 'overwrite') return false;
           }
         }
         if (toWrite === savedContent && onDisk.lastModified === diskModifiedRef.current) {
@@ -395,7 +440,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
         return false;
       }
     },
-    [isLoaded, content, savedContent, fileHandle, showToast],
+    [isLoaded, content, savedContent, fileHandle, showToast, ask],
   );
 
   // Auto-save reads the latest state through a ref, so typing doesn't restart the timer.
@@ -409,68 +454,66 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     return () => clearInterval(interval);
   }, [isAutoSaveEnabled]);
 
-  useImperativeHandle(ref, () => ({
-    saveFile: () => saveFile(false),
-    getContent: () => (isLoaded ? content : undefined),
-    saveCopy: async () => {
-      try {
-        const dot = fileHandle.name.lastIndexOf('.');
-        const base = dot > 0 ? fileHandle.name.slice(0, dot) : fileHandle.name;
-        const ext = dot > 0 ? fileHandle.name.slice(dot) : '';
-        const blob = new Blob([content], { type: isMarkdown ? 'text/markdown' : 'text/html' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${base}-copy${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-      } catch {
-        showToast('Failed to save copy.', 'error');
-      }
-    },
-    restoreOriginal: () => {
-      if (content === openedContent) {
-        showToast('No changes since this file was opened.', 'info');
-        return;
-      }
-      if (!window.confirm(`Discard every change made to ${fileHandle.name} since it was opened here?\n\nThe file on disk is not changed until you save.`)) return;
-      commitContent(openedContent);
-      showToast('Restored to the version you opened. Save to write it to disk.', 'info');
-    },
-  }));
+  const saveCopy = async () => {
+    try {
+      const dot = fileHandle.name.lastIndexOf('.');
+      const base = dot > 0 ? fileHandle.name.slice(0, dot) : fileHandle.name;
+      const ext = dot > 0 ? fileHandle.name.slice(dot) : '';
+      const blob = new Blob([content], { type: isMarkdown ? 'text/markdown' : 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${base}-copy${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      showToast('Failed to save copy.', 'error');
+    }
+  };
+  const restoreOriginal = () => {
+    if (content === openedContent) {
+      showToast('No changes since this file was opened.', 'info');
+      return;
+    }
+    commitContent(openedContent);
+    showToast('Back to the version you opened. Save to update the file.', 'info', { label: 'Undo', run: undo });
+  };
 
   // ---- Edit history --------------------------------------------------------
   const commitContent = (next: string) => {
-    if (next === content) return;
+    if (next === liveRef.current) return;
     const h = historyRef.current;
-    h.undo.push({ content, index: currentIndex });
+    h.undo.push({ content: liveRef.current, index: currentIndex });
     if (h.undo.length > 200) h.undo.shift();
     h.redo = [];
     setHistoryVersion((v) => v + 1);
+    liveRef.current = next;
     setContent(next);
   };
 
-  const undo = () => {
+  const undo = useEvent(() => {
     const h = historyRef.current;
     const prev = h.undo.pop();
     if (!prev) return;
-    h.redo.push({ content, index: currentIndex });
+    h.redo.push({ content: liveRef.current, index: currentIndex });
     setHistoryVersion((v) => v + 1);
+    liveRef.current = prev.content;
     setContent(prev.content);
     setCurrentIndex(prev.index);
-  };
+  });
 
-  const redo = () => {
+  const redo = useEvent(() => {
     const h = historyRef.current;
     const next = h.redo.pop();
     if (!next) return;
-    h.undo.push({ content, index: currentIndex });
+    h.undo.push({ content: liveRef.current, index: currentIndex });
     setHistoryVersion((v) => v + 1);
+    liveRef.current = next.content;
     setContent(next.content);
     setCurrentIndex(next.index);
-  };
+  });
 
   const canUndo = historyVersion >= 0 && historyRef.current.undo.length > 0;
   const canRedo = historyVersion >= 0 && historyRef.current.redo.length > 0;
@@ -478,42 +521,75 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   // ---- Alt text actions ----------------------------------------------------
   const goNext = () => {
     if (currentIndex < images.length - 1) setCurrentIndex(currentIndex + 1);
-    else showToast('You have reached the last image.', 'info');
+  };
+  const backImage = () => {
+    if (currentIndex > 0) setCurrentIndex(currentIndex - 1);
   };
 
-  const applyAlt = (alt: string) => {
-    if (!currentImg) return;
-    commitContent(writeAltText(content, currentImg, alt));
-    goNext();
+  const applyAltAt = (index: number, alt: string) => {
+    const img = parseImages(liveRef.current, isMarkdown)[index];
+    if (!img) return;
+    const key = draftKey(index, img);
+    const src = img.originalSrc;
+    commitContent(writeAltText(liveRef.current, img, alt));
+    setFlash({ index, nonce: Date.now() });
+    setDrafts((prev) => {
+      if (!prev[key]) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+    if (alt && src) {
+      resolveImagePath(projectDirHandle, filePath, src).then((r) => {
+        if (r.key) setAltTextMemory((prev) => ({ ...prev, [`${projectId}${MEMORY_SEP}${r.key}`]: alt }));
+      });
+    }
+  };
+
+  /** After saving, move to the next image that still needs work, then to the next page. */
+  const advance = () => {
+    const now = parseImages(liveRef.current, isMarkdown);
+    const open = (i: number) => now[i].alt === null;
+    for (let step = 1; step < now.length; step++) {
+      const i = (currentIndex + step) % now.length;
+      if (open(i)) {
+        setCurrentIndex(i);
+        return;
+      }
+    }
+    if (currentIndex < now.length - 1) {
+      setCurrentIndex(currentIndex + 1);
+      return;
+    }
+    const next = nextPage();
+    showToast('Every image on this page has alt text.', 'success', next ? { label: `Open ${next.name}`, run: next.open } : undefined);
   };
 
   const saveAlt = () => {
     const alt = altDraft.trim();
     if (!alt) {
-      showToast('Write the alt text first, or mark the image as decorative.', 'error');
+      showToast('Write the alt text first, or mark the image as decorative.', 'info');
       return;
     }
-    if (image.memoryKey) {
-      const key = image.memoryKey;
-      setAltTextMemory((prev) => ({ ...prev, [key]: alt }));
-    }
-    if (currentImg) {
-      const key = draftKey(currentIndex, currentImg);
-      setDrafts((prev) => {
-        if (!prev[key]) return prev;
-        const copy = { ...prev };
-        delete copy[key];
-        return copy;
-      });
-    }
-    applyAlt(alt);
+    applyAltAt(currentIndex, alt);
+    advance();
   };
 
-  const markDecorative = () => applyAlt('');
-
-  const backImage = () => {
-    if (currentIndex > 0) setCurrentIndex(currentIndex - 1);
+  const markDecorative = () => {
+    applyAltAt(currentIndex, '');
+    advance();
   };
+
+  useImperativeHandle(ref, () => ({
+    saveFile: () => saveFile(false),
+    getContent: () => (isLoaded ? content : undefined),
+    saveCopy,
+    restoreOriginal,
+    undo,
+    redo,
+    applyAltAt,
+    suggestAt: async (index) => (await suggestAt(index))?.text ?? null,
+  }));
 
   // ---- Keyboard shortcuts ---------------------------------------------------
   // Read through a ref so the listener always sees the latest state.
@@ -534,10 +610,10 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     if (key === 's' && !e.shiftKey) {
       e.preventDefault();
       saveFile(false);
-    } else if (key === 'enter') {
+    } else if (key === 'enter' && view === 'focus') {
       e.preventDefault();
       if (!isGenerating) saveAlt();
-    } else if (key === 'g') {
+    } else if (key === 'g' && view === 'focus') {
       e.preventDefault();
       if (image.file && !isGenerating) generateAlt();
     } else if (key === 'z' && !inTextField) {
@@ -557,235 +633,151 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     return () => window.removeEventListener('keydown', onKey);
   }, [isActive]);
 
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-  const modKey = isMac ? '⌘' : 'Ctrl+';
-  const altKey = isMac ? '⌥' : 'Alt+';
-
   // ---- Rendering -----------------------------------------------------------
-  const language = isMarkdown ? 'markdown' : 'html';
-  const highlighterProps = {
-    language,
-    style: tomorrow,
-    customStyle: { margin: 0, padding: 0, background: 'transparent', whiteSpace: 'pre-wrap', wordBreak: 'break-all' } as React.CSSProperties,
-    lineProps: { style: { wordBreak: 'break-all', whiteSpace: 'pre-wrap' } as React.CSSProperties },
-    wrapLines: true,
-    wrapLongLines: true,
-  };
+  const statuses = useMemo(() => images.map((img, i) => imageStatus(img, !!drafts[draftKey(i, img)])), [images, drafts]);
+  const audit = useMemo(() => (isLoaded ? auditContent(content, isMarkdown, images) : null), [isLoaded, content, isMarkdown, images]);
+  useEffect(() => {
+    if (audit) onAudit(filePath, audit);
+  }, [audit, filePath, onAudit]);
 
-  const renderCodeView = () => {
-    if (!currentImg) return null;
-    return (
-      <div tabIndex={0} aria-label="File source" className="text-sm font-mono leading-relaxed p-4 h-full overflow-y-auto overflow-x-hidden">
-        <SyntaxHighlighter {...highlighterProps}>{content.substring(0, currentImg.startIndex)}</SyntaxHighlighter>
-        <div ref={activeTagRef} className="bg-indigo-500/20 border-l-4 border-indigo-500 my-1 -mx-4 px-4 py-2 rounded-r animate-fade-in shadow-[inset_0_0_20px_rgba(99,102,241,0.1)]">
-          <SyntaxHighlighter {...highlighterProps}>{content.substring(currentImg.startIndex, currentImg.endIndex)}</SyntaxHighlighter>
-        </div>
-        <SyntaxHighlighter {...highlighterProps}>{content.substring(currentImg.endIndex)}</SyntaxHighlighter>
-      </div>
-    );
+  const changeView = (v: 'focus' | 'grid') => {
+    setView(v);
+    writeJson('workspaceView', v);
   };
+  const select = useEvent((i: number) => setCurrentIndex(i));
+  const openFromGrid = useEvent((i: number) => {
+    setCurrentIndex(i);
+    changeView('focus');
+  });
+  const saveFromGrid = useEvent((i: number, alt: string) => applyAltAt(i, alt));
+  const draftFromGrid = useEvent((i: number) => draftOne(i));
 
   const status = completedFiles[statusKey];
-  const withAlt = images.filter((i) => i.alt !== null).length;
+  const setStatus = (val: string) =>
+    setCompletedFiles((prev) => {
+      const next = { ...prev };
+      if (val === 'completed' || val === 'pending') next[statusKey] = val;
+      else delete next[statusKey];
+      return next;
+    });
+  const withAlt = images.length - missing.length;
+
+  if (!isVisible) return null;
 
   return (
-    <div className="flex-1 overflow-hidden bg-white dark:bg-slate-900 grid grid-cols-12 h-full">
-      <section className="col-span-5 border-r border-slate-200 dark:border-slate-800 bg-[#1d1f21] overflow-hidden flex flex-col relative h-full">
-        <div className="py-2 min-h-[3.5rem] bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center px-4 shrink-0 justify-between">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-medium text-slate-700 dark:text-slate-200 font-mono">{fileHandle.name}</span>
-            {status === 'pending' && <span className="text-[10px] text-orange-500 dark:text-orange-400 font-bold uppercase tracking-wider">Pending Update</span>}
-            {status === 'completed' && <span className="text-[10px] text-emerald-500 dark:text-emerald-400 font-bold uppercase tracking-wider">Completed</span>}
-            {!status && <span className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">In Progress</span>}
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={undo} disabled={!canUndo} aria-label="Undo alt-text change" title={`Undo (${modKey}Z)`} aria-keyshortcuts={isMac ? 'Meta+Z' : 'Control+Z'} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
-              <Undo2 className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button type="button" onClick={redo} disabled={!canRedo} aria-label="Redo alt-text change" title={`Redo (${modKey}Shift+Z)`} aria-keyshortcuts={isMac ? 'Meta+Shift+Z' : 'Control+Shift+Z'} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30 disabled:hover:bg-transparent focus:ring-2 focus:ring-indigo-500 outline-none">
-              <Redo2 className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <select
-              aria-label="File status"
-              className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-sm font-bold text-slate-700 dark:text-slate-300 rounded-lg px-3 py-1.5 cursor-pointer focus:ring-2 focus:ring-indigo-500 outline-none"
-              value={status || 'in-progress'}
-              onChange={(e) => {
-                const val = e.target.value;
-                setCompletedFiles((prev) => {
-                  const next = { ...prev };
-                  if (val === 'completed' || val === 'pending') next[statusKey] = val;
-                  else delete next[statusKey];
-                  return next;
-                });
-                if (val === 'completed') showToast('File marked as completed', 'success');
-                else if (val === 'pending') showToast('File marked as pending', 'info');
-                else showToast('File marked as in progress', 'info');
-              }}
-            >
-              <option value="in-progress">In Progress</option>
-              <option value="pending">Pending</option>
-              <option value="completed">Completed</option>
-            </select>
-          </div>
+    <div className="@container flex h-full min-w-0 flex-col">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ProgressRing value={images.length ? withAlt / images.length : 0} size={20} />
+          <h1 className="truncate text-base font-semibold" title={filePath}>{fileHandle.name}</h1>
+          <p role="status" className="whitespace-nowrap text-xs text-muted">
+            {batch
+              ? `Drafting ${Math.min(batch.done + 1, batch.total)} of ${batch.total}`
+              : images.length > 0 && `${withAlt} of ${images.length} have alt text`}
+          </p>
+          {status && <span className="whitespace-nowrap rounded-full bg-sunken px-2 py-1 text-xs">{status === 'completed' ? 'Completed' : 'Pending'}</span>}
         </div>
-        <div className="flex-1 overflow-hidden relative">
-          {images.length > 0 ? renderCodeView() : (
-            <div className="absolute inset-0 flex items-center justify-center text-slate-500 text-sm">{isLoaded ? 'No images found.' : 'Loading…'}</div>
-          )}
-        </div>
-      </section>
-
-      <aside className="col-span-7 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-900/50 p-6 relative h-full overflow-y-auto">
-        {images.length > 0 ? (
-          <>
-            <div className="flex-1 min-h-[250px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm mb-6 flex items-center justify-center p-4 relative overflow-hidden group">
-              {image.url ? (
-                <img src={image.url} alt={currentImg?.alt || `Preview of ${currentImg?.originalSrc ?? 'image'}`} className="w-full h-full object-contain relative z-10" />
-              ) : (
-                <div className="text-center">
-                  <p className="text-slate-500 text-sm mb-2">{image.error || 'Loading image…'}</p>
-                  <p className="text-xs text-slate-400 font-mono break-all">{currentImg?.originalSrc}</p>
-                </div>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {batch ? (
+            <Button onClick={() => { batchStopRef.current = true; }}><Square size={16} aria-hidden="true" /> Stop</Button>
+          ) : (
+            <>
+              {missingWithoutDraft.length > 0 && configuredProviders.length > 0 && (
+                <Button variant="soft" onClick={draftAllMissing} disabled={isGenerating}><Sparkles size={16} aria-hidden="true" /> Draft all {missingWithoutDraft.length}</Button>
               )}
-            </div>
+              {readyDrafts.length > 0 && (
+                <Button variant="soft" onClick={applyAllDrafts}><CheckCheck size={16} aria-hidden="true" /> Accept {readyDrafts.length} draft{readyDrafts.length === 1 ? '' : 's'}</Button>
+              )}
+            </>
+          )}
+          <div className="flex">
+            <IconButton label="Undo" keys="mod+z" onClick={undo} disabled={!canUndo}><Undo2 size={16} aria-hidden="true" /></IconButton>
+            <IconButton label="Redo" keys="mod+shift+z" onClick={redo} disabled={!canRedo}><Redo2 size={16} aria-hidden="true" /></IconButton>
+          </div>
+          <Segmented
+            label="View"
+            value={view}
+            onChange={changeView}
+            options={[
+              { value: 'focus', label: 'Single', icon: <GalleryHorizontal size={16} aria-hidden="true" /> },
+              { value: 'grid', label: 'Grid', icon: <LayoutGrid size={16} aria-hidden="true" /> },
+            ]}
+          />
+          <Menu
+            trigger={<IconButton label="Page options"><MoreHorizontal size={16} aria-hidden="true" /></IconButton>}
+            items={[
+              { type: 'radio', label: 'Mark page as', value: status ?? 'in-progress', onChange: setStatus, options: [{ value: 'in-progress', label: 'In progress' }, { value: 'pending', label: 'Pending' }, { value: 'completed', label: 'Completed' }] },
+              { type: 'separator' },
+              { label: 'Save a copy', icon: <Copy size={16} aria-hidden="true" />, onSelect: saveCopy },
+              { label: 'Restore opened version', icon: <RotateCcw size={16} aria-hidden="true" />, onSelect: restoreOriginal, disabled: content === openedContent },
+            ]}
+          />
+        </div>
+      </header>
+      <div aria-hidden="true" className="h-0.5 shrink-0 overflow-hidden">
+        {batch && <div className="h-full origin-left bg-accent transition-transform duration-300 ease-out" style={{ transform: `scaleX(${Math.max(0.04, batch.done / batch.total)})` }} />}
+      </div>
 
-            <div className="shrink-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-              <div className="grid grid-cols-3 gap-4 mb-5">
-                <div className="flex flex-col gap-1">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Current Image</span>
-                  <span className="text-sm font-bold text-slate-700 dark:text-slate-300">Image {currentIndex + 1} of {images.length}</span>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Images With Alt</span>
-                  <span className="text-sm font-bold text-slate-700 dark:text-slate-300">{withAlt} of {images.length}</span>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">AI Selection</span>
-                  {Object.keys(configuredProviders).length > 0 ? (
-                    <ProviderDropdown value={localProvider} onChange={(val) => setLocalProvider(val)} providers={configuredProviders} className="w-full text-sm -mt-1" />
-                  ) : (
-                    <span className="text-xs text-red-500 font-medium">No API Keys Configured</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 mb-5 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <span role="status" className="text-xs text-slate-600 dark:text-slate-300 mr-auto">
-                  {batch
-                    ? `Drafting ${batch.done + 1 > batch.total ? batch.total : batch.done + 1} of ${batch.total}…`
-                    : missing.length === 0
-                      ? 'Every image in this file has alt text.'
-                      : `${missing.length} image${missing.length === 1 ? '' : 's'} without alt${readyDrafts.length ? ` · ${readyDrafts.length} draft${readyDrafts.length === 1 ? '' : 's'} ready to review` : ''}`}
-                </span>
-                {batch ? (
-                  <button type="button" onClick={() => { batchStopRef.current = true; }} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5">
-                    <Square className="w-3 h-3" aria-hidden="true" /> Stop
-                  </button>
-                ) : (
-                  missingWithoutDraft.length > 0 && (
-                    <button type="button" onClick={draftAllMissing} disabled={isGenerating || Object.keys(configuredProviders).length === 0} title="Writes nothing to the file: each result is a draft for you to review" className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> Draft all missing ({missingWithoutDraft.length})
-                    </button>
-                  )
-                )}
-                {readyDrafts.length > 0 && !batch && (
-                  <button type="button" onClick={applyAllDrafts} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-400 flex items-center gap-1.5">
-                    <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" /> Apply all {readyDrafts.length} drafts
-                  </button>
-                )}
-              </div>
-
-              <div className="flex justify-between items-end mb-4">
-                <label htmlFor={`alt-${filePath}`} className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                  Alt Text <span className="font-normal text-slate-500">(Edit manually or Generate with AI)</span>
-                </label>
-                <span className={altDraft.length > 125 ? 'text-xs text-amber-500' : 'text-xs text-slate-400'}>{altDraft.length} characters</span>
-              </div>
-
-              <div className="flex flex-col gap-3 mb-4">
-                {isAiDraft && (
-                  <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-800 dark:text-amber-300 text-xs px-3 py-2 rounded-lg font-medium flex items-center gap-2 -mb-1 shadow-sm">
-                    <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" /> AI draft. Review it, then Update &amp; Next to write it to the file.
-                  </div>
-                )}
-                {isLoadedFromMemory && (
-                  <div className="bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-xs px-3 py-2 rounded-lg font-medium flex items-center gap-2 -mb-1 shadow-sm">
-                    <Info className="w-4 h-4 shrink-0" /> Text retrieved from memory. Check it fits this page.
-                  </div>
-                )}
-                {currentImg?.alt === '' && (
-                  <div className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs px-3 py-2 rounded-lg font-medium flex items-center gap-2 -mb-1">
-                    <EyeOff className="w-4 h-4 shrink-0" /> Marked as decorative (empty alt). Screen readers skip it.
-                  </div>
-                )}
-                <div className="flex gap-3">
-                  <textarea
-                    id={`alt-${filePath}`}
-                    value={altDraft}
-                    onChange={(e) => {
-                      setAltDraft(e.target.value);
-                      setIsLoadedFromMemory(false);
-                      setIsAiDraft(false);
-                    }}
-                    placeholder="Describe the image or generate with AI..."
-                    className="flex-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-800 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-none h-24"
-                  />
-                  <div className="flex flex-col gap-2">
-                    <button onClick={generateAlt} disabled={isGenerating || !!batch || !image.file} title={`Generate with AI (${modKey}G)`} aria-keyshortcuts={isMac ? 'Meta+G' : 'Control+G'} className="btn-premium flex-1 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-4">
-                      {isGenerating ? <RotateCcw className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Zap className="w-4 h-4" aria-hidden="true" />}
-                      Generate with AI
-                    </button>
-                    <button onClick={saveAlt} disabled={!altDraft.trim() || isGenerating} title={`Write this alt text and go to the next image (${modKey}Enter)`} aria-keyshortcuts={isMac ? 'Meta+Enter' : 'Control+Enter'} className="btn-premium flex-1 bg-indigo-600 dark:bg-indigo-500 text-white hover:bg-indigo-700 dark:hover:bg-indigo-400 px-4">
-                      <Save className="w-4 h-4" aria-hidden="true" /> Update & Next
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex gap-2">
-                <button onClick={backImage} disabled={currentIndex === 0} title={`Previous image (${altKey}↑)`} aria-keyshortcuts="Alt+ArrowUp" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
-                  <SkipBack className="w-4 h-4" aria-hidden="true" /> Back
-                </button>
-                <button onClick={markDecorative} disabled={isGenerating} aria-label="Mark Decorative" title="Set an empty alt so screen readers skip this image" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
-                  <EyeOff className="w-4 h-4" aria-hidden="true" /> Mark Decorative
-                </button>
-                <button onClick={goNext} disabled={currentIndex === images.length - 1} title={`Next image (${altKey}↓)`} aria-keyshortcuts="Alt+ArrowDown" className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
-                  Skip Image <SkipForward className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
-              <details className="mt-3 text-xs text-slate-600 dark:text-slate-300">
-                <summary className="cursor-pointer select-none font-bold text-slate-500 dark:text-slate-400">What the AI sees besides the image</summary>
-                {altPrefs.useContext && imageContext ? (
-                  <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-                    {([
-                      ['Page title', imageContext.pageTitle],
-                      ['Heading', imageContext.heading],
-                      ['Caption', imageContext.caption],
-                      ['Link to', imageContext.linkHref],
-                      ['Link text', imageContext.linkText],
-                      ['Nearby text', imageContext.nearbyText],
-                    ] as const).filter(([, v]) => v).map(([k, v]) => (
-                      <React.Fragment key={k}>
-                        <dt className="font-bold text-slate-500">{k}</dt>
-                        <dd className="break-words line-clamp-3">{v}</dd>
-                      </React.Fragment>
-                    ))}
-                  </dl>
-                ) : (
-                  <p className="mt-2">Only the image and your style settings. Page context is turned off in Settings.</p>
-                )}
-              </details>
-              <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center">
-                <kbd className="font-sans">{modKey}Enter</kbd> Update &amp; Next · <kbd className="font-sans">{modKey}G</kbd> Generate · <kbd className="font-sans">{altKey}↑</kbd> <kbd className="font-sans">{altKey}↓</kbd> Previous/Next · <kbd className="font-sans">{modKey}S</kbd> Save · <kbd className="font-sans">{modKey}Z</kbd> Undo
-              </p>
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 flex items-center justify-center text-slate-500">{isLoaded ? 'No images to process.' : 'Loading…'}</div>
-        )}
-      </aside>
+      {images.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
+          {isLoaded && <CircleCheck size={32} className="text-ok" aria-hidden="true" />}
+          <p className="text-base font-medium">{isLoaded ? 'No images on this page' : 'Loading…'}</p>
+          {isLoaded && <p className="text-sm text-muted">There is nothing to describe here.</p>}
+        </div>
+      ) : (
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={view}
+            initial={{ opacity: 0, scale: view === 'grid' ? 1.02 : 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+            className="flex min-h-0 flex-1 flex-col gap-2 px-4 pb-4 pt-2"
+          >
+            {view === 'grid' ? (
+              <ImageGrid
+                images={images} statuses={statuses} root={projectDirHandle} projectId={projectId} pagePath={filePath}
+                textOf={(i) => images[i].alt ?? drafts[draftKey(i, images[i])]?.text ?? ''}
+                canGenerate={configuredProviders.length > 0 && !batch}
+                onOpen={openFromGrid} onSave={saveFromGrid} onGenerate={draftFromGrid}
+              />
+            ) : (
+              <>
+                <Stage
+                  url={image.url} error={image.error} src={currentImg?.originalSrc ?? null} alt={currentImg?.alt ?? ''} index={currentIndex} total={images.length}
+                  isGenerating={isGenerating} onPrev={backImage} onNext={goNext}
+                />
+                <Filmstrip images={images} statuses={statuses} currentIndex={currentIndex} onSelect={select} root={projectDirHandle} projectId={projectId} pagePath={filePath} />
+                <Composer
+                  id={`alt-${filePath}`}
+                  draft={altDraft}
+                  onDraft={(v) => { setAltDraft(v); setIsLoadedFromMemory(false); setIsAiDraft(false); }}
+                  src={currentImg?.originalSrc ?? null}
+                  origin={isAiDraft ? 'ai' : isLoadedFromMemory ? 'memory' : null}
+                  isDecorative={currentImg?.alt === ''}
+                  isGenerating={isGenerating}
+                  canGenerate={!!image.file && configuredProviders.length > 0}
+                  isBatchRunning={!!batch}
+                  providers={configuredProviders}
+                  provider={localProvider}
+                  onProvider={setLocalProvider}
+                  prefs={altPrefs}
+                  context={imageContext}
+                  onGenerate={generateAlt}
+                  onSave={saveAlt}
+                  onDecorative={markDecorative}
+                  onConnect={onConnect}
+                />
+              </>
+            )}
+          </motion.div>
+        </AnimatePresence>
+      )}
+      {codeSlot && createPortal(
+        <CodePanel fileName={fileHandle.name} content={content} isMarkdown={isMarkdown} images={images} statuses={statuses} currentIndex={currentIndex} flash={flash} onSelect={select} />,
+        codeSlot,
+      )}
     </div>
   );
 });
-
-export default Editor;
+Editor.displayName = 'Editor';

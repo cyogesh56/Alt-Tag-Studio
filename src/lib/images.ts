@@ -231,7 +231,12 @@ export function getImageContext(content: string, img: ImageRef, isMarkdown: bool
     }
 
     // Inside an <a>? Note where it goes and any visible link text.
-    const aOpen = before.search(/<a\b[^>]*>(?![\s\S]*<\/a\s*>)[\s\S]*$/i);
+    // (the first <a> after the last </a>; searched this way so pages with many links stay fast)
+    const closes = [...before.matchAll(/<\/a\s*>/gi)];
+    const lastClose = closes[closes.length - 1];
+    const openFrom = lastClose ? lastClose.index + lastClose[0].length : 0;
+    const openAt = before.slice(openFrom).search(/<a\b[^>]*>/i);
+    const aOpen = openAt === -1 ? -1 : openFrom + openAt;
     if (aOpen !== -1) {
       const openTag = before.slice(aOpen).match(/^<a\b[^>]*>/i)?.[0] ?? '';
       const href = openTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);

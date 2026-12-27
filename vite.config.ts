@@ -8,8 +8,8 @@ import { defineConfig, type Plugin } from 'vite';
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
   "img-src 'self' blob: data:",
   "connect-src https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com",
   "object-src 'none'",
