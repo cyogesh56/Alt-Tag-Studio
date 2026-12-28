@@ -7,7 +7,7 @@ export interface Appearance {
 
 export type MenuCommand =
   | 'open' | 'save' | 'save-all' | 'save-copy' | 'restore' | 'undo' | 'redo'
-  | 'settings' | 'report' | 'palette' | 'shortcuts' | 'toggle-pages' | 'toggle-code';
+  | 'settings' | 'report' | 'palette' | 'shortcuts' | 'toggle-pages' | 'toggle-code' | 'website' | 'services';
 
 interface DesktopBridge {
   platform: string;

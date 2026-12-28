@@ -1,25 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import { Check, ClipboardList, Code2, FolderOpen, Keyboard, Moon, PanelLeft, PanelRight, RefreshCw, Save, SaveAll, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
+import { Check, ClipboardList, Code2, FolderOpen, GitPullRequest, Globe, Keyboard, Moon, PanelLeft, PanelRight, Plug, RefreshCw, Save, SaveAll, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
 import { cn } from './lib/utils';
 import { readJson, writeJson } from './lib/storage';
 import { useEvent } from './lib/useEvent';
 import { useTheme } from './lib/theme';
 import { MenuCommand, ThemeMode } from './lib/platform';
 import { useProjectScan } from './lib/useProjectScan';
-import { FileNode, RecentProject, saveProjectHandle, getProjectHandle, getProjectId, getRecentProjects, rememberProject, verifyPermission, buildFileTree } from './lib/fileSystem';
+import { FileNode, RecentProject, saveProjectHandle, getProjectHandle, getProjectId, getRecentProjects, rememberProject, verifyPermission, buildFileTree, flattenPages } from './lib/fileSystem';
 import { EMPTY_KEYS, loadApiKeys, saveApiKeys } from './lib/keyStore';
-import { AIProviderId, AltTextPrefs, DEFAULT_ALT_PREFS, PROVIDER_ORDER } from './lib/ai';
+import { AIProviderId, AltTextPrefs, buildPrompt, DEFAULT_ALT_PREFS, generateAltText, prepareImage, PROVIDER_ORDER, QuotaError } from './lib/ai';
+import { hasConnections } from './lib/connections';
+import { isComponentFile } from './lib/formats';
+import { ImageContext } from './lib/images';
+import { PROVIDERS } from './lib/providers';
 import { Button, IconButton, Kbd, TipProvider } from './ui/controls';
 import { FeedbackProvider, useFeedback } from './ui/overlays';
 import { SidePanel, useSidePanel } from './ui/SidePanel';
 import { CommandPalette, Command } from './components/CommandPalette';
 import { Editor, EditorRef, FileStatus } from './components/Editor';
+import { GithubCheck } from './components/GithubCheck';
 import { Onboarding } from './components/Onboarding';
 import { PagesPanel } from './components/PagesPanel';
 import { ReportView } from './components/ReportView';
 import { SettingsPanel, SettingsTab } from './components/SettingsPanel';
+import { ServicesView } from './components/ServicesView';
 import { ShortcutSheet } from './components/ShortcutSheet';
+import { WebsiteView } from './components/WebsiteView';
 
 /** State that is saved to localStorage whenever it changes. */
 function useStored<T>(key: string, fallback: T) {
@@ -48,9 +55,18 @@ interface Tab {
   path: string;
   handle: any;
 }
+type View = 'report' | 'website' | 'services';
 type Screen = 'loading' | 'onboarding' | 'app';
 
 const EMPTY_TREE: FileNode[] = [];
+
+/** Most component files have no images. Listing them would bury the ones that do. */
+const withoutEmptyComponents = (nodes: FileNode[], keep: (n: FileNode) => boolean): FileNode[] =>
+  nodes.flatMap((n) => {
+    if (n.kind === 'file') return !isComponentFile(n.name) || keep(n) ? [n] : [];
+    const children = withoutEmptyComponents(n.children ?? [], keep);
+    return children.length ? [{ ...n, children }] : [];
+  });
 
 function Studio() {
   const { toast, ask } = useFeedback();
@@ -84,6 +100,9 @@ function Studio() {
   }, [apiKeys, keysLoaded]);
   const setKey = useCallback((p: AIProviderId, v: string) => setApiKeys((prev) => ({ ...prev, [p]: v })), []);
   const connected = PROVIDER_ORDER.filter((p) => apiKeys[p]?.trim());
+  const activeProvider = connected.includes(defaultProvider) ? defaultProvider : connected[0] ?? null;
+  // AI apps that use Alt-Tag Studio follow the same writing style.
+  useEffect(() => { window.connections?.sharePrefs(altPrefs); }, [altPrefs]);
 
   // ---- Project ---------------------------------------------------------------
   const [screen, setScreen] = useState<Screen>('loading');
@@ -100,6 +119,8 @@ function Studio() {
   const editors = useRef<Record<string, EditorRef>>({});
   const scan = useProjectScan(tree);
   const unsavedCount = Object.keys(unsaved).length;
+  const shownTree = useMemo(() => withoutEmptyComponents(tree, (n) => !!scan.audits[n.path]?.total || !!scan.audits[n.path]?.error || tabs.some((t) => t.path === n.path)), [tree, scan.audits, tabs]);
+  const shownPages = useMemo(() => flattenPages(shownTree), [shownTree]);
 
   // ---- Interface -------------------------------------------------------------
   const pagesPanel = useSidePanel({ id: 'pages', initial: 264, min: 200, max: 400, collapseBelow: 900 });
@@ -114,13 +135,18 @@ function Studio() {
     codePanel.toggle();
   });
   const [codeSlot, setCodeSlot] = useState<HTMLElement | null>(null);
-  const [reportOpen, setReportOpen] = useState(false);
+  // What covers the workspace, if anything.
+  const [view, setView] = useState<View | null>(null);
+  // Once opened, the services view stays alive so a running task isn't lost.
+  const [servicesUsed, setServicesUsed] = useState(false);
+  useEffect(() => { if (view === 'services') setServicesUsed(true); }, [view]);
+  const [githubOpen, setGithubOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isDropping, setIsDropping] = useState(false);
-  const overlayOpen = settingsOpen || paletteOpen || shortcutsOpen;
+  const overlayOpen = settingsOpen || paletteOpen || shortcutsOpen || githubOpen;
 
   const openSettings = useCallback((tab: SettingsTab = 'general') => {
     setSettingsTab(tab);
@@ -136,7 +162,7 @@ function Studio() {
     setActivePath(null);
     setUnsaved({});
     setJumps({});
-    setReportOpen(false);
+    setView(null);
     setNeedsPermission(false);
     setCompletedFiles((prev) => adoptLegacyStatuses(prev, id));
     setProject({ handle, id });
@@ -250,7 +276,7 @@ function Studio() {
   const openPage = useEvent((node: { path: string; handle: any }, index?: number) => {
     setTabs((t) => (t.some((x) => x.path === node.path) ? t : [...t, { path: node.path, handle: node.handle }]));
     setActivePath(node.path);
-    setReportOpen(false);
+    setView(null);
     if (index !== undefined) setJumps((j) => ({ ...j, [node.path]: { index, nonce: Date.now() } }));
   });
 
@@ -331,6 +357,41 @@ function Studio() {
   });
   const suggestFromReport = useEvent(async (page: FileNode, index: number) => (await editorFor(page))?.suggestAt(index) ?? null);
 
+  /** Describe an image that isn't part of a page in the project. */
+  const describe = useEvent(async (file: File, context: ImageContext): Promise<string | null> => {
+    if (!activeProvider) {
+      connect();
+      return null;
+    }
+    try {
+      const image = await prepareImage(file);
+      const order = autoSwitch ? [activeProvider, ...connected.filter((p) => p !== activeProvider)] : [activeProvider];
+      for (const [i, p] of order.entries()) {
+        try {
+          return await generateAltText(p, apiKeys[p], image, { model: providerModels[p], prompt: buildPrompt(altPrefs, context) });
+        } catch (e) {
+          if (!(e instanceof QuotaError) || i === order.length - 1) throw e;
+          toast(`${PROVIDERS[p].name} is out of quota. Trying ${PROVIDERS[order[i + 1]].name}.`, 'info');
+        }
+      }
+    } catch (e: any) {
+      toast(e?.message || 'The AI could not describe this image.', 'error');
+    }
+    return null;
+  });
+
+  // An AI app wrote alt text into a file.
+  const pickUpChanges = useEvent(async () => {
+    if (!project || needsPermission) return;
+    await Promise.all(Object.values(editors.current).map((ed) => ed.reload().catch(() => {})));
+    setTree(await buildFileTree(project.handle).catch(() => tree));
+  });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const stop = window.connections?.onFilesChanged(() => { clearTimeout(timer); timer = setTimeout(pickUpChanges, 400); });
+    return () => { clearTimeout(timer); stop?.(); };
+  }, [pickUpChanges]);
+
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (unsavedCount === 0) return;
@@ -350,9 +411,11 @@ function Studio() {
       case 'settings': if (inApp) openSettings(); break;
       case 'shortcuts': setShortcutsOpen(true); break;
       case 'palette': if (inApp) setPaletteOpen(true); break;
-      case 'report': if (inApp) setReportOpen((v) => !v); break;
+      case 'report': if (inApp) setView((v) => (v === 'report' ? null : 'report')); break;
+      case 'website': if (hasConnections() && screen !== 'loading') setView('website'); break;
+      case 'services': if (hasConnections() && inApp) setView('services'); break;
       case 'toggle-pages': if (inApp) togglePages(); break;
-      case 'toggle-code': if (inApp) { if (reportOpen) { setReportOpen(false); if (codePanel.collapsed) toggleCode(); } else toggleCode(); } break;
+      case 'toggle-code': if (inApp) { if (view) { setView(null); if (codePanel.collapsed) toggleCode(); } else toggleCode(); } break;
       case 'save': save(); break;
       case 'save-all': saveAll(); break;
       case 'save-copy': ed?.saveCopy(); break;
@@ -365,15 +428,15 @@ function Studio() {
 
   const onKey = useEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
-    if (e.key === 'Escape' && reportOpen && !overlayOpen) {
+    if (e.key === 'Escape' && view && !overlayOpen) {
       // A menu or popup closes first.
-      if (!document.querySelector('[role="menu"],[role="listbox"],[role="alertdialog"]')) setReportOpen(false);
+      if (!document.querySelector('[role="menu"],[role="listbox"],[role="alertdialog"],[role="dialog"]')) setView(null);
       return;
     }
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const key = e.key.toLowerCase();
     const command: MenuCommand | undefined = e.shiftKey
-      ? ({ s: 'save-all' } as const)[key as 's']
+      ? ({ s: 'save-all', c: 'website' } as Record<string, MenuCommand>)[key]
       : ({ k: 'palette', b: 'toggle-pages', j: 'toggle-code', i: 'report', o: 'open', ',': 'settings', '/': 'shortcuts', s: 'save' } as Record<string, MenuCommand>)[key];
     if (!command) return;
     e.preventDefault();
@@ -389,7 +452,13 @@ function Studio() {
   const commands: Command[] = useMemo(() => [
     { id: 'save', label: 'Save page', icon: icon(Save), keys: 'mod+s', run: () => run('save') },
     { id: 'save-all', label: 'Save all pages', icon: icon(SaveAll), keys: 'mod+shift+s', run: () => run('save-all') },
-    { id: 'report', label: 'Project report', icon: icon(ClipboardList), keys: 'mod+i', run: () => setReportOpen(true) },
+    { id: 'report', label: 'Project report', icon: icon(ClipboardList), keys: 'mod+i', run: () => setView('report') },
+    ...(hasConnections() ? [
+      { id: 'website', label: 'Check a website', icon: icon(Globe), keys: 'mod+shift+c', run: () => setView('website') },
+      { id: 'services', label: 'Connected services', icon: icon(Plug), run: () => setView('services') },
+      { id: 'connections', label: 'Let AI apps use Alt-Tag Studio', icon: icon(Plug), run: () => openSettings('connections') },
+    ] : []),
+    { id: 'github', label: 'Add GitHub check', icon: icon(GitPullRequest), run: () => setGithubOpen(true) },
     { id: 'pages', label: 'Show or hide pages', icon: icon(PanelLeft), keys: 'mod+b', run: () => run('toggle-pages') },
     { id: 'code', label: 'Show or hide code', icon: icon(Code2), keys: 'mod+j', run: () => run('toggle-code') },
     { id: 'open', label: 'Open another folder', icon: icon(FolderOpen), keys: 'mod+o', run: () => run('open') },
@@ -402,29 +471,52 @@ function Studio() {
 
   // ---- Screens -------------------------------------------------------------------
   const shortcutSheet = <ShortcutSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />;
+  const settingsPanel = (
+    <SettingsPanel
+      open={settingsOpen} tab={settingsTab} onTab={setSettingsTab} onClose={() => setSettingsOpen(false)}
+      theme={theme} setTheme={setTheme} hasSystemAccent={hasSystemAccent} systemAccent={systemAccent} setSystemAccent={setSystemAccent}
+      autoSave={autoSave} setAutoSave={setAutoSave} autoSwitch={autoSwitch} setAutoSwitch={setAutoSwitch}
+      memory={altTextMemory} setMemory={setAltTextMemory} apiKeys={apiKeys} setKey={setKey}
+      defaultProvider={connected.includes(defaultProvider) || !connected.length ? defaultProvider : connected[0]} setDefaultProvider={setDefaultProvider}
+      models={providerModels} setModel={(p, m) => setProviderModels((prev) => { const next = { ...prev }; if (m) next[p] = m; else delete next[p]; return next; })}
+      prefs={altPrefs} setPrefs={setAltPrefs}
+      onServices={() => { setSettingsOpen(false); setView('services'); }}
+    />
+  );
+  const websiteView = view === 'website' && (
+    <div className="report-in absolute inset-0 z-30">
+      <WebsiteView canGenerate={connected.length > 0} describe={describe} onClose={() => setView(null)} />
+    </div>
+  );
   if (screen === 'loading') return <div className="h-full bg-canvas" />;
   if (screen === 'onboarding' || !project) {
     return (
       <>
-        <Onboarding
-          startOnly={onboarded}
-          provider={defaultProvider}
-          onProvider={setDefaultProvider}
-          apiKeys={apiKeys}
-          onKey={setKey}
-          recents={recents}
-          isDropping={isDropping}
-          onOpen={openProject}
-          onOpenRecent={openRecent}
-          project={project && { ...project, pages: scan.pages, audits: scan.audits, isScanning: scan.isScanning }}
-          onFinish={() => { setOnboarded(true); setScreen('app'); }}
-        />
+        <div inert={view === 'website'} className="h-full">
+          <Onboarding
+            startOnly={onboarded}
+            provider={defaultProvider}
+            onProvider={setDefaultProvider}
+            apiKeys={apiKeys}
+            onKey={setKey}
+            recents={recents}
+            isDropping={isDropping}
+            onOpen={openProject}
+            onOpenRecent={openRecent}
+            project={project && { ...project, pages: scan.pages, audits: scan.audits, isScanning: scan.isScanning }}
+            onFinish={() => { setOnboarded(true); setScreen('app'); }}
+            onWebsite={hasConnections() ? () => setView('website') : undefined}
+          />
+        </div>
+        {view === 'website' && <div className="fixed inset-0 z-30 flex flex-col bg-surface"><div className="drag h-12 shrink-0" /><div className="relative min-h-0 flex-1">{websiteView}</div></div>}
+        {settingsPanel}
         {shortcutSheet}
       </>
     );
   }
 
   const issueCount = scan.pages.reduce((n, p) => n + (scan.audits[p.path]?.issues.filter((i) => i.kind !== 'decorative').length ?? 0), 0);
+  const missingCount = scan.pages.reduce((n, p) => n + (scan.audits[p.path]?.issues.filter((i) => i.kind === 'missing').length ?? 0), 0);
   const active = tabs.find((t) => t.path === activePath);
 
   return (
@@ -443,34 +535,35 @@ function Studio() {
         >
           {unsavedCount ? icon(Save) : icon(Check)} {unsavedCount > 1 ? `Save ${unsavedCount} pages` : unsavedCount ? 'Save' : 'Saved'}
         </Button>
-        <IconButton label={codePanel.collapsed || reportOpen ? 'Show code' : 'Hide code'} keys="mod+j" aria-expanded={!codePanel.collapsed && !reportOpen} onClick={() => run('toggle-code')}><PanelRight size={20} aria-hidden="true" /></IconButton>
+        <IconButton label={codePanel.collapsed || view ? 'Show code' : 'Hide code'} keys="mod+j" aria-expanded={!codePanel.collapsed && !view} onClick={() => run('toggle-code')}><PanelRight size={20} aria-hidden="true" /></IconButton>
       </div>
 
       <div className="flex min-h-0 flex-1">
         <SidePanel panel={pagesPanel} side="left" label="pages panel" reserve={400} railWidth={56}>
           <PagesPanel
             projectName={project.handle.name}
-            tree={tree}
+            tree={shownTree}
+            allPages={scan.pages}
             audits={scan.audits}
             collapsed={pagesPanel.collapsed}
-            activePath={reportOpen ? null : activePath}
+            activePath={view ? null : activePath}
             statusOf={(path) => completedFiles[`${project.id}::${path}`]}
             unsaved={unsaved}
             recents={recents}
             isRefreshing={isRefreshing}
-            isReportOpen={reportOpen}
+            view={view}
             issueCount={issueCount}
             onOpenPage={(n) => openPage(n)}
             onOpenProject={openProject}
             onOpenRecent={openRecent}
             onRefresh={refresh}
-            onReport={() => setReportOpen(true)}
+            onView={setView}
             onSettings={() => openSettings()}
           />
         </SidePanel>
 
         <main className="relative flex min-w-0 flex-1 overflow-hidden border-t border-line bg-canvas">
-          <div inert={reportOpen} className="flex min-w-0 flex-1">
+          <div inert={!!view} className="flex min-w-0 flex-1">
             <div className="flex min-w-0 flex-1 flex-col">
               {tabs.length > 1 && (
                 <nav aria-label="Open pages" className="shrink-0 border-b border-line">
@@ -498,9 +591,9 @@ function Studio() {
                 </div>
               ) : !active && (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <h1 className="text-lg font-semibold">{scan.isScanning ? 'Looking for images…' : scan.pages.length ? 'Choose a page' : 'No pages in this folder'}</h1>
-                  <p className="text-sm text-muted">{scan.pages.length ? 'Pick one from the list, or search with the bar above.' : 'Open a folder that has HTML or Markdown files.'}</p>
-                  {!scan.pages.length && <Button className="mt-4" onClick={openProject}><FolderOpen size={16} aria-hidden="true" /> Open another folder</Button>}
+                  <h1 className="text-lg font-semibold">{scan.isScanning ? 'Looking for images…' : shownPages.length ? 'Choose a page' : 'No pages with images in this folder'}</h1>
+                  <p className="text-sm text-muted">{shownPages.length ? 'Pick one from the list, or search with the bar above.' : 'Open a folder with HTML, Markdown, React, Vue or Astro files.'}</p>
+                  {!shownPages.length && !scan.isScanning && <Button className="mt-4" onClick={openProject}><FolderOpen size={16} aria-hidden="true" /> Open another folder</Button>}
                 </div>
               )}
               {tabs.map((t) => (
@@ -530,7 +623,7 @@ function Studio() {
                     altPrefs={altPrefs}
                     jumpRequest={jumps[t.path]}
                     isVisible={t.path === activePath}
-                    isActive={t.path === activePath && !overlayOpen && !reportOpen}
+                    isActive={t.path === activePath && !overlayOpen && !view}
                     codeSlot={codeSlot}
                   />
                 </div>
@@ -540,17 +633,25 @@ function Studio() {
               <div ref={setCodeSlot} className="h-full" />
             </SidePanel>
           </div>
-          {reportOpen && (
+          {websiteView}
+          {servicesUsed && (
+            <div hidden={view !== 'services'} className="report-in absolute inset-0 z-30">
+              <ServicesView visible={view === 'services'} provider={activeProvider} apiKeys={apiKeys} models={providerModels} prefs={altPrefs} onConnectAi={connect} onShow={() => setView('services')} onClose={() => setView(null)} />
+            </div>
+          )}
+          {view === 'report' && (
             <div className="report-in absolute inset-0 z-30">
               <ReportView
-                pages={scan.pages}
+                total={scan.pages.length}
+                onGithub={() => setGithubOpen(true)}
+                pages={shownPages}
                 audits={scan.audits}
                 scanned={scan.scanned}
                 isScanning={scan.isScanning}
                 root={project.handle}
                 projectId={project.id}
                 canGenerate={connected.length > 0}
-                onClose={() => setReportOpen(false)}
+                onClose={() => setView(null)}
                 onOpen={(p, i) => openPage(p, i)}
                 onFix={fixFromReport}
                 onSuggest={suggestFromReport}
@@ -561,16 +662,9 @@ function Studio() {
         </main>
       </div>
 
-      <SettingsPanel
-        open={settingsOpen} tab={settingsTab} onTab={setSettingsTab} onClose={() => setSettingsOpen(false)}
-        theme={theme} setTheme={setTheme} hasSystemAccent={hasSystemAccent} systemAccent={systemAccent} setSystemAccent={setSystemAccent}
-        autoSave={autoSave} setAutoSave={setAutoSave} autoSwitch={autoSwitch} setAutoSwitch={setAutoSwitch}
-        memory={altTextMemory} setMemory={setAltTextMemory} apiKeys={apiKeys} setKey={setKey}
-        defaultProvider={connected.includes(defaultProvider) || !connected.length ? defaultProvider : connected[0]} setDefaultProvider={setDefaultProvider}
-        models={providerModels} setModel={(p, m) => setProviderModels((prev) => { const next = { ...prev }; if (m) next[p] = m; else delete next[p]; return next; })}
-        prefs={altPrefs} setPrefs={setAltPrefs}
-      />
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} pages={scan.pages} onOpenPage={openPage} />
+      {settingsPanel}
+      <GithubCheck open={githubOpen} onClose={() => setGithubOpen(false)} root={project.handle} missing={missingCount} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} pages={shownPages} onOpenPage={openPage} />
       {shortcutSheet}
     </div>
   );

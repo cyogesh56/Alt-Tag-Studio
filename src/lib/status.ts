@@ -12,7 +12,8 @@ export const STATUS_LABEL: Record<ImageStatus, string> = {
   done: 'Done',
 };
 
-export const imageStatus = (img: Pick<ImageRef, 'alt' | 'originalSrc'>, hasDraft = false): ImageStatus => {
+export const imageStatus = (img: Pick<ImageRef, 'alt' | 'originalSrc' | 'altExpr'>, hasDraft = false): ImageStatus => {
+  if (img.altExpr) return 'done';
   if (img.alt === null) return hasDraft ? 'draft' : 'missing';
   if (img.alt.trim() === '') return 'decorative';
   return suspiciousReason(img.alt, img.originalSrc) ? 'review' : 'done';

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, ChevronsUpDown, ClipboardList, Clock, FolderOpen, RefreshCw, Search, Settings, X } from 'lucide-react';
+import { ChevronRight, ChevronsUpDown, ClipboardList, Clock, FolderOpen, Globe, Plug, RefreshCw, Search, Settings, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { FileNode, flattenPages, RecentProject } from '../lib/fileSystem';
+import { hasConnections } from '../lib/connections';
 import { PageAudit } from '../lib/useProjectScan';
 import { IconButton, Tip } from '../ui/controls';
 import { Menu } from '../ui/overlays';
@@ -12,6 +13,8 @@ import type { FileStatus } from './Editor';
 interface PagesPanelProps {
   projectName: string;
   tree: FileNode[];
+  /** Every page, including component files that are hidden because they have no images. */
+  allPages: FileNode[];
   audits: Record<string, PageAudit>;
   collapsed: boolean;
   activePath: string | null;
@@ -19,13 +22,13 @@ interface PagesPanelProps {
   unsaved: Record<string, boolean>;
   recents: RecentProject[];
   isRefreshing: boolean;
-  isReportOpen: boolean;
+  view: 'report' | 'website' | 'services' | null;
   issueCount: number;
   onOpenPage: (node: FileNode) => void;
   onOpenProject: () => void;
   onOpenRecent: (r: RecentProject) => void;
   onRefresh: () => void;
-  onReport: () => void;
+  onView: (v: 'report' | 'website' | 'services') => void;
   onSettings: () => void;
 }
 
@@ -46,7 +49,7 @@ const filterTree = (nodes: FileNode[], q: string): FileNode[] =>
   });
 
 export const PagesPanel: React.FC<PagesPanelProps> = (props) => {
-  const { projectName, tree, audits, collapsed, activePath, statusOf, unsaved, recents, isRefreshing, isReportOpen, issueCount, onOpenPage, onOpenProject, onOpenRecent, onRefresh, onReport, onSettings } = props;
+  const { projectName, tree, allPages, audits, collapsed, activePath, statusOf, unsaved, recents, isRefreshing, view, issueCount, onOpenPage, onOpenProject, onOpenRecent, onRefresh, onView, onSettings } = props;
   const [query, setQuery] = useState('');
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const listRef = useRef<HTMLElement>(null);
@@ -56,9 +59,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = (props) => {
 
   // Large projects start with folders closed so the list stays readable.
   useEffect(() => {
-    const dirs: string[] = [];
-    const walk = (nodes: FileNode[]) => nodes.forEach((n) => { if (n.kind === 'directory') { dirs.push(n.path); walk(n.children ?? []); } });
-    if (flattenPages(tree).length > 60) walk(tree);
+    const dirs = allPages.length > 60 ? allPages.flatMap((p) => p.path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))) : [];
     setClosed(new Set(dirs));
   }, [projectName]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -139,7 +140,11 @@ export const PagesPanel: React.FC<PagesPanelProps> = (props) => {
     });
 
   const footer = [
-    { label: 'Project report', keys: 'mod+i', icon: ClipboardList, run: onReport, on: isReportOpen, count: issueCount },
+    { label: 'Project report', keys: 'mod+i', icon: ClipboardList, run: () => onView('report'), on: view === 'report', count: issueCount },
+    ...(hasConnections() ? [
+      { label: 'Check a website', keys: 'mod+shift+c', icon: Globe, run: () => onView('website'), on: view === 'website', count: 0 },
+      { label: 'Connected services', keys: undefined, icon: Plug, run: () => onView('services'), on: view === 'services', count: 0 },
+    ] : []),
     { label: 'Settings', keys: 'mod+,', icon: Settings, run: onSettings, on: false, count: 0 },
   ];
   const projectMenu = [
@@ -188,12 +193,12 @@ export const PagesPanel: React.FC<PagesPanelProps> = (props) => {
       </div>
       <nav ref={listRef} aria-label="Pages" onKeyDown={onKeyDown} className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 py-1">
         {visible.length > 0 ? <ul>{renderNodes(visible, 0)}</ul> : (
-          <p className="px-2 py-2 text-sm text-muted">{q ? 'No pages match.' : 'No HTML or Markdown pages in this folder.'}</p>
+          <p className="px-2 py-2 text-sm text-muted">{q ? 'No pages match.' : 'No pages with images in this folder.'}</p>
         )}
       </nav>
       <div className="mt-2 flex shrink-0 flex-col gap-1 border-t border-line pt-2">
         {footer.map((f) => (
-          <button key={f.label} type="button" onClick={f.run} aria-pressed={f.label === 'Project report' ? f.on : undefined} className={cn('flex h-8 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors duration-150 hover:bg-hover', f.on && 'bg-pressed font-medium')}>
+          <button key={f.label} type="button" onClick={f.run} aria-pressed={f.label === 'Settings' ? undefined : f.on} className={cn('flex h-8 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors duration-150 hover:bg-hover', f.on && 'bg-pressed font-medium')}>
             <f.icon size={16} aria-hidden="true" />
             {f.label}
             {f.count > 0 && <span className="ml-auto text-xs font-normal text-muted tabular-nums">{f.count}<span className="sr-only"> to fix</span></span>}

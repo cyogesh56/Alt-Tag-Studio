@@ -4,7 +4,7 @@ import { Sheet } from '../ui/overlays';
 
 const GROUPS: [string, [string, string][]][] = [
   ['Writing', [['Generate', 'mod+g'], ['Save & next', 'mod+enter'], ['Undo', 'mod+z'], ['Redo', 'mod+shift+z']]],
-  ['Moving around', [['Previous image', 'alt+up'], ['Next image', 'alt+down'], ['Search pages and commands', 'mod+k'], ['Project report', 'mod+i']]],
+  ['Moving around', [['Previous image', 'alt+up'], ['Next image', 'alt+down'], ['Search pages and commands', 'mod+k'], ['Project report', 'mod+i'], ['Check a website', 'mod+shift+c']]],
   ['Files', [['Open folder', 'mod+o'], ['Save page', 'mod+s'], ['Save all pages', 'mod+shift+s']]],
   ['Window', [['Show or hide pages', 'mod+b'], ['Show or hide code', 'mod+j'], ['Settings', 'mod+,'], ['This list', 'mod+/']]],
 ];

@@ -23,7 +23,7 @@ describe('suspiciousReason', () => {
 describe('auditContent', () => {
   it('counts images and reports issues with line numbers', () => {
     const html = '<p>\n<img src="a.png">\n<img src="b.png" alt="">\n<img src="c.png" alt="photo">\n<img src="d.png" alt="A red bicycle"></p>';
-    const result = auditContent(html, false);
+    const result = auditContent(html, 'html');
     expect(result.total).toBe(4);
     expect(result.withAlt).toBe(3);
     expect(result.issues.map((i) => [i.kind, i.line, i.index])).toEqual([

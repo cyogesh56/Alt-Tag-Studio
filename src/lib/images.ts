@@ -1,15 +1,23 @@
-// Finding images in HTML / Markdown source and writing alt text back safely.
+// Finding images in a page's source and writing alt text back safely.
+import { parseComponentImages, readableMarkup } from './components';
+import type { PageFormat } from './formats';
 
 export interface ImageRef {
   id: string;
-  kind: 'html' | 'md';
+  kind: 'html' | 'md' | 'code';
   startIndex: number;
   endIndex: number;
   fullTag: string;
   originalSrc: string | null;
   /** Current alt text (decoded). `null` when there is no alt at all; `''` for decorative images. */
   alt: string | null;
-  /** Position of the existing alt attribute inside `fullTag` (HTML only). */
+  /** Set when code decides the alt text, e.g. `product.name`. `alt` then holds it in braces. */
+  altExpr?: string;
+  /** Set when code decides which image is shown, so there is no file to look at. */
+  srcExpr?: string;
+  /** Where the last attribute ends inside `fullTag` (component files only). */
+  lastAttrEnd?: number;
+  /** Position of the existing alt attribute inside `fullTag` (not Markdown). */
   altAttr?: { start: number; end: number };
   /** Raw text inside the Markdown `( … )`, kept unchanged on rewrite. */
   mdTarget?: string;
@@ -85,7 +93,11 @@ const parseAttributes = (tag: string): Attr[] => {
 
 const firstSrcsetUrl = (srcset: string) => srcset.trim().split(/\s*,\s*/)[0]?.split(/\s+/)[0] || null;
 
-export function parseImages(content: string, isMarkdown = false): ImageRef[] {
+export function parseImages(content: string, format: PageFormat = 'html'): ImageRef[] {
+  const isMarkdown = format === 'md';
+  if (format !== 'html' && !isMarkdown) {
+    return parseComponentImages(content, format).sort((a, b) => a.startIndex - b.startIndex).map((img, i) => ({ ...img, id: `img_${i}` }));
+  }
   const matches: ImageRef[] = [];
   let masked = maskNonMarkup(content, isMarkdown);
 
@@ -122,7 +134,10 @@ export function parseImages(content: string, isMarkdown = false): ImageRef[] {
     const get = (name: string) => attrs.find((a) => a.name === name);
     const altAttr = get('alt');
     const srcset = get('srcset')?.value;
-    const src = get('src')?.value || get('data-src')?.value || (srcset ? firstSrcsetUrl(srcset) : null);
+    const lazy = get('data-src')?.value;
+    const own = get('src')?.value;
+    // Pages that load images late put a tiny embedded placeholder in src.
+    const src = (lazy && own?.startsWith('data:') ? lazy : own) || lazy || (srcset ? firstSrcsetUrl(srcset) : null);
     matches.push({
       id: '',
       kind: 'html',
@@ -142,6 +157,8 @@ export function parseImages(content: string, isMarkdown = false): ImageRef[] {
 /** Return `content` with `img`'s alt text replaced. `newAlt` is treated as plain text and fully escaped. */
 export function writeAltText(content: string, img: ImageRef, newAlt: string): string {
   const alt = normalizeAltText(newAlt);
+  // Saving without changing it leaves the code in charge.
+  if (img.altExpr && alt === img.alt) return content;
   let newTag: string;
 
   if (img.kind === 'md') {
@@ -150,6 +167,11 @@ export function writeAltText(content: string, img: ImageRef, newAlt: string): st
     const attr = `alt="${escapeAttribute(alt)}"`;
     if (img.altAttr) {
       newTag = img.fullTag.slice(0, img.altAttr.start) + attr + img.fullTag.slice(img.altAttr.end);
+    } else if (img.lastAttrEnd) {
+      // Follow the file's own layout: one attribute per line, or all on one line.
+      const at = img.lastAttrEnd;
+      const line = img.fullTag.slice(0, at).match(/\n([ \t]*)[^\n]*$/);
+      newTag = `${img.fullTag.slice(0, at)}${line ? `\n${line[1]}` : ' '}${attr}${img.fullTag.slice(at)}`;
     } else {
       newTag = img.fullTag.replace(/\s*(\/?)>$/, (_m, slash: string) => ` ${attr}${slash ? ' /' : ''}>`);
     }
@@ -196,7 +218,9 @@ const clip = (s: string, max: number, fromEnd = false) => {
 };
 
 /** Gather what a sighted reader would see around the image. All values are plain text. */
-export function getImageContext(content: string, img: ImageRef, isMarkdown: boolean): ImageContext {
+export function getImageContext(source: string, img: ImageRef, format: PageFormat): ImageContext {
+  const isMarkdown = format === 'md';
+  const content = format === 'html' || isMarkdown ? source : readableMarkup(source, format);
   const before = content.slice(0, img.startIndex);
   const after = content.slice(img.endIndex);
   const ctx: ImageContext = {};
@@ -239,7 +263,7 @@ export function getImageContext(content: string, img: ImageRef, isMarkdown: bool
     const aOpen = openAt === -1 ? -1 : openFrom + openAt;
     if (aOpen !== -1) {
       const openTag = before.slice(aOpen).match(/^<a\b[^>]*>/i)?.[0] ?? '';
-      const href = openTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const href = openTag.match(/(?:\s|:)(?:href|to)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       if (href) ctx.linkHref = decodeEntities(href[1] ?? href[2] ?? href[3] ?? '') || undefined;
       const aClose = after.search(/<\/a\s*>/i);
       const inner = before.slice(aOpen + openTag.length) + ' ' + (aClose === -1 ? '' : after.slice(0, aClose));

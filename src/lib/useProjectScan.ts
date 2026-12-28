@@ -1,7 +1,8 @@
 // Checks every page of the project in the background, so progress and the report are always ready.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { auditContent, ImageAudit } from './audit';
-import { FileNode, flattenPages, isMarkdownFile } from './fileSystem';
+import { FileNode, flattenPages } from './fileSystem';
+import { formatOf } from './formats';
 
 export interface PageAudit extends ImageAudit {
   error?: boolean;
@@ -18,7 +19,8 @@ export function useProjectScan(tree: FileNode[]) {
     let cancelled = false;
     setScanned(0);
     const known = new Set(pages.map((p) => p.path));
-    setAudits((prev) => Object.fromEntries(Object.entries(prev).filter(([p]) => known.has(p) && liveRef.current.has(p))));
+    // Earlier results stay until each page has been read again, so the lists don't flicker.
+    setAudits((prev) => Object.fromEntries(Object.entries(prev).filter(([p]) => known.has(p))));
     (async () => {
       let batch: Record<string, PageAudit> = {};
       let last = performance.now();
@@ -37,7 +39,7 @@ export function useProjectScan(tree: FileNode[]) {
       for (const page of pages) {
         try {
           const text = await (await page.handle.getFile()).text();
-          batch[page.path] = auditContent(text, isMarkdownFile(page.name));
+          batch[page.path] = auditContent(text, formatOf(page.name));
         } catch {
           batch[page.path] = { total: 0, withAlt: 0, issues: [], error: true };
         }
@@ -62,7 +64,7 @@ export function useProjectScan(tree: FileNode[]) {
     liveRef.current.delete(page.path);
     try {
       const text = await (await page.handle.getFile()).text();
-      setAudits((prev) => ({ ...prev, [page.path]: auditContent(text, isMarkdownFile(page.path)) }));
+      setAudits((prev) => ({ ...prev, [page.path]: auditContent(text, formatOf(page.path)) }));
     } catch { /* keep the last known state */ }
   }, []);
   const reset = useCallback(() => {

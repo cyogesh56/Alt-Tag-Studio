@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+const { registerConnections } = require('./dist/node/desktop.cjs');
 
 const APP_ENTRY = path.join(__dirname, 'dist', 'index.html');
 const APP_URL_PREFIX = pathToFileURL(path.join(__dirname, 'dist')).href;
@@ -130,8 +131,10 @@ const accentColor = () => {
   }
 };
 const appearanceOf = (win) => ({ accent: accentColor(), fullscreen: win.isFullScreen() });
+// Hidden helper windows (see src/node/desktop.ts) are not part of the interface.
+const uiWindows = new Set();
 const sendAppearance = () => {
-  for (const win of BrowserWindow.getAllWindows()) {
+  for (const win of uiWindows) {
     if (isWindows) win.setTitleBarOverlay(overlayColors());
     win.webContents.send('desktop:appearance', appearanceOf(win));
   }
@@ -152,7 +155,7 @@ function registerAppearance() {
 
 function buildMenu() {
   const send = (command) => () => {
-    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    const win = BrowserWindow.getFocusedWindow() || [...uiWindows][0];
     if (win) win.webContents.send('desktop:command', command);
   };
   // The page handles these keys first; the menu shows them and covers the rest.
@@ -186,7 +189,8 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        item('Search Pages and Commands', 'palette', 'CmdOrCtrl+K'), item('Project Report', 'report', 'CmdOrCtrl+I'), { type: 'separator' },
+        item('Search Pages and Commands', 'palette', 'CmdOrCtrl+K'), item('Project Report', 'report', 'CmdOrCtrl+I'),
+        item('Check a Website…', 'website', 'CmdOrCtrl+Shift+C'), item('Connected Services', 'services'), { type: 'separator' },
         item('Show or Hide Pages', 'toggle-pages', 'CmdOrCtrl+B'), item('Show or Hide Code', 'toggle-code', 'CmdOrCtrl+J'), { type: 'separator' },
         { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
         ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }]),
@@ -223,6 +227,11 @@ function createWindow() {
     },
   });
 
+  uiWindows.add(mainWindow);
+  mainWindow.on('closed', () => {
+    uiWindows.delete(mainWindow);
+    if (!uiWindows.size) for (const win of BrowserWindow.getAllWindows()) win.destroy();
+  });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   for (const event of ['enter-full-screen', 'leave-full-screen', 'focus']) mainWindow.on(event, sendAppearance);
 
@@ -247,11 +256,12 @@ function createWindow() {
 
   // Force a "Save As" dialog for any downloads (like saving a copy of the file).
   mainWindow.webContents.session.on('will-download', (_event, item) => {
-    const isReport = item.getFilename().toLowerCase().endsWith('.csv');
+    const extension = path.extname(item.getFilename()).slice(1).toLowerCase();
+    const isReport = extension === 'csv';
     item.setSaveDialogOptions({
       title: isReport ? 'Save Report As' : 'Save Copy As',
       filters: [
-        isReport ? { name: 'CSV', extensions: ['csv'] } : { name: 'HTML / Markdown Files', extensions: ['html', 'htm', 'md'] },
+        isReport ? { name: 'CSV', extensions: ['csv'] } : { name: 'Page', extensions: [extension || 'html'] },
         { name: 'All Files', extensions: ['*'] },
       ],
     });
@@ -274,12 +284,13 @@ function createWindow() {
 app.whenReady().then(() => {
   configureSession();
   registerSecureKeyStore();
+  registerConnections(isTrustedSender);
   registerAppearance();
   buildMenu();
   createWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!uiWindows.size) createWindow();
   });
 });
 

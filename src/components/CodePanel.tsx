@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { PageFormat } from '../lib/formats';
 import { ImageRef } from '../lib/images';
 import { ImageStatus } from '../lib/status';
 import { buildCodeModel, lineOf, lineText, Token, tokenizeLine, TokenKind } from '../lib/highlight';
@@ -29,7 +30,7 @@ const renderTokens = (tokens: Token[], from: number, to: number) =>
 interface CodePanelProps {
   fileName: string;
   content: string;
-  isMarkdown: boolean;
+  format: PageFormat;
   images: ImageRef[];
   statuses: ImageStatus[];
   currentIndex: number;
@@ -38,11 +39,11 @@ interface CodePanelProps {
   onSelect: (index: number) => void;
 }
 
-export const CodePanel: React.FC<CodePanelProps> = memo(({ fileName, content, isMarkdown, images, statuses, currentIndex, flash, onSelect }) => {
+export const CodePanel: React.FC<CodePanelProps> = memo(({ fileName, content, format, images, statuses, currentIndex, flash, onSelect }) => {
   const boxRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(600);
-  const model = useMemo(() => buildCodeModel(content), [content]);
+  const model = useMemo(() => buildCodeModel(content, format === 'jsx' || format === 'astro'), [content, format]);
   const total = model.starts.length;
   const widest = useMemo(() => {
     let w = 0;
@@ -90,7 +91,7 @@ export const CodePanel: React.FC<CodePanelProps> = memo(({ fileName, content, is
       offset = focus ? Math.max(0, focus.from - 200) : 0;
       text = text.slice(offset, offset + MAX_LINE);
     }
-    const tokens = tokenizeLine(text, offset ? 'text' : model.states[n], isMarkdown);
+    const tokens = tokenizeLine(text, offset ? 'text' : model.states[n], format === 'md');
     const parts: React.ReactNode[] = [];
     let pos = 0;
     for (const m of here) {

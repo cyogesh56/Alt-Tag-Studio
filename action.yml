@@ -1,0 +1,28 @@
+name: Alt text check
+description: Find images without alt text in HTML, Markdown, React, Vue and Astro files.
+branding:
+  icon: image
+  color: blue
+inputs:
+  path:
+    description: Folder to check.
+    default: .
+  fail-on:
+    description: What makes the check fail. One of missing, review (also fails on alt text that looks wrong) or never.
+    default: missing
+  max-missing:
+    description: Allow this many images without alt text, so an existing site can improve over time.
+    default: '0'
+  ignore:
+    description: Files to skip, one pattern per line, such as drafts/**.
+    default: ''
+outputs:
+  images:
+    description: Number of images found.
+  missing:
+    description: Number of images without alt text.
+  review:
+    description: Number of images whose alt text looks wrong.
+runs:
+  using: node24
+  main: action/check.cjs

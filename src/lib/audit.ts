@@ -1,4 +1,5 @@
 // Project-wide alt-text checks.
+import type { PageFormat } from './formats';
 import { parseImages, ImageRef } from './images';
 
 export type IssueKind = 'missing' | 'suspicious' | 'decorative';
@@ -11,6 +12,8 @@ export interface ImageIssue {
   alt: string | null;
   kind: IssueKind;
   reason: string;
+  /** On a live website: how many other pages show the same image the same way. */
+  alsoOn?: number;
 }
 
 export interface ImageAudit {
@@ -40,7 +43,7 @@ export function suspiciousReason(alt: string, src: string | null): string | null
   return null;
 }
 
-export function auditContent(content: string, isMarkdown: boolean, images: ImageRef[] = parseImages(content, isMarkdown)): ImageAudit {
+export function auditContent(content: string, format: PageFormat, images: ImageRef[] = parseImages(content, format)): ImageAudit {
   const issues: ImageIssue[] = [];
   // Images are in document order, so lines are counted once for the whole file.
   let line = 1;
@@ -48,6 +51,7 @@ export function auditContent(content: string, isMarkdown: boolean, images: Image
   images.forEach((img, index) => {
     for (; pos < img.startIndex; pos++) if (content.charCodeAt(pos) === 10) line++;
     const base = { index, line, src: img.originalSrc, alt: img.alt };
+    if (img.altExpr) return; // code provides it; there is no text here to judge
     if (img.alt === null) {
       issues.push({ ...base, kind: 'missing', reason: 'No alt text' });
     } else if (img.alt.trim() === '') {
