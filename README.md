@@ -13,7 +13,7 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 
 ---
 
-![Alt-Tag Studio opens a website, describes a boat photo with AI and saves the text into the code, then Claude describes the remaining images until the report reaches 100%](docs/media/demo.webp)
+![Alt-Tag Studio describes a photo with AI, saves it to the code, then Claude describes every other image on the site](docs/media/demo.webp)
 
 ## ✨ Features
 
@@ -51,7 +51,7 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 
 | | |
 |---|---|
-| ![A photo of a boat on a mountain lake with an AI-written description below it and the page's code on the right](docs/media/editor.jpg)<br>**Describe an image** and see where it sits in the code | ![Five travel photos in a grid, four marked Done with their alt text and one marked Missing](docs/media/grid.jpg)<br>**Work through a page** in the grid |
+| ![Editor with a boat on a mountain lake, its AI-written description below and the page's code on the right](docs/media/editor.jpg)<br>**Describe an image** and see where it sits in the code | ![Five travel photos in a grid, four marked Done with their alt text and one marked Missing](docs/media/grid.jpg)<br>**Work through a page** in the grid |
 | ![Project report in dark mode showing that 56% of 16 images have good alt text, with a list of images to fix](docs/media/report-dark.jpg)<br>**Project report**, in dark mode | ![Website check listing images with missing alt text across 3 pages](docs/media/website.jpg)<br>**Check a website** by its address |
 
 Photos from [Unsplash](https://unsplash.com). Hollow Pine is a made-up company.
