@@ -27,12 +27,12 @@ describe('parseImages (HTML)', () => {
 describe('parseImages (Markdown)', () => {
   it('treats ![](x) as missing alt and ignores code blocks and inline code', () => {
     const md = 'Text ![](a.png) `![no](n.png)`\n```\n![no](f.png)\n```\n![Logo [v2]](<b c.png> "t")';
-    const imgs = parseImages(md, true);
+    const imgs = parseImages(md, 'md');
     expect(imgs.map((i) => [i.originalSrc, i.alt])).toEqual([['a.png', null], ['b c.png', 'Logo [v2]']]);
   });
 
   it('does not mistake an <img/...> Markdown target for an HTML tag', () => {
-    expect(parseImages('![x](<img/a.png>)', true)).toHaveLength(1);
+    expect(parseImages('![x](<img/a.png>)', 'md')).toHaveLength(1);
   });
 });
 
@@ -60,7 +60,7 @@ describe('writeAltText', () => {
 
   it('escapes brackets in Markdown alt and keeps the target unchanged', () => {
     const md = '![](<img/a b.png> "title")';
-    expect(writeAltText(md, parseImages(md, true)[0], 'a ] (x) [y]')).toBe('![a \\] (x) \\[y\\]](<img/a b.png> "title")');
+    expect(writeAltText(md, parseImages(md, 'md')[0], 'a ] (x) [y]')).toBe('![a \\] (x) \\[y\\]](<img/a b.png> "title")');
   });
 });
 
@@ -73,15 +73,15 @@ describe('getImageContext', () => {
   const [hero, icon, team] = parseImages(html);
 
   it('collects title, language, heading and figure caption', () => {
-    expect(getImageContext(html, hero, false)).toMatchObject({ pageTitle: 'Acme & Co', pageLanguage: 'en-GB', heading: 'Fresh bread', caption: 'Our shop', fileName: 'hero.png' });
+    expect(getImageContext(html, hero, 'html')).toMatchObject({ pageTitle: 'Acme & Co', pageLanguage: 'en-GB', heading: 'Fresh bread', caption: 'Our shop', fileName: 'hero.png' });
   });
 
   it('notes the link an image sits in, but not a link that already closed', () => {
-    expect(getImageContext(html, icon, false)).toMatchObject({ linkHref: '/about', linkText: 'About us', heading: 'Visit' });
-    expect(getImageContext(html, team, false).linkHref).toBeUndefined();
+    expect(getImageContext(html, icon, 'html')).toMatchObject({ linkHref: '/about', linkText: 'About us', heading: 'Visit' });
+    expect(getImageContext(html, team, 'html').linkHref).toBeUndefined();
   });
 
   it('marks where the image sits in the nearby text', () => {
-    expect(getImageContext(html, team, false).nearbyText).toMatch(/\[image\]$/);
+    expect(getImageContext(html, team, 'html').nearbyText).toMatch(/\[image\]$/);
   });
 });

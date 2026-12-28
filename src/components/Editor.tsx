@@ -2,7 +2,8 @@ import React, { useState, useEffect, useImperativeHandle, forwardRef, useMemo, u
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCheck, CircleCheck, Copy, GalleryHorizontal, LayoutGrid, MoreHorizontal, Redo2, RotateCcw, Sparkles, Square, Undo2 } from 'lucide-react';
-import { resolveImagePath, isMarkdownFile } from '../lib/fileSystem';
+import { resolveImagePath } from '../lib/fileSystem';
+import { formatOf } from '../lib/formats';
 import { parseImages, writeAltText, ImageRef, getImageContext, ImageContext } from '../lib/images';
 import { AIProviderId, AltTextPrefs, PROVIDER_ORDER, PreparedImage, QuotaError, buildPrompt, generateAltText, prepareImage } from '../lib/ai';
 import { auditContent, ImageAudit } from '../lib/audit';
@@ -70,6 +71,8 @@ export interface EditorRef {
   applyAltAt: (index: number, alt: string) => void;
   /** Ask the AI about one image and return the text without writing it. */
   suggestAt: (index: number) => Promise<string | null>;
+  /** Pick up a change another program made, unless there are unsaved edits here. */
+  reload: () => Promise<void>;
 }
 
 interface ImageState {
@@ -87,7 +90,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   codeSlot, onAudit, onConnect, nextPage, providerModels, altPrefs, jumpRequest,
 }, ref) => {
   const { toast: showToast, ask } = useFeedback();
-  const isMarkdown = isMarkdownFile(fileHandle.name);
+  const format = formatOf(fileHandle.name);
   const statusKey = `${projectId}${MEMORY_SEP}${filePath}`;
 
   const [content, setContent] = useState('');
@@ -122,12 +125,12 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   // The latest content, readable immediately after an edit (state updates arrive a moment later).
   const liveRef = useRef(content);
-  const images = useMemo(() => (isLoaded ? parseImages(content, isMarkdown) : []), [content, isMarkdown, isLoaded]);
+  const images = useMemo(() => (isLoaded ? parseImages(content, format) : []), [content, format, isLoaded]);
   const currentImg: ImageRef | undefined = images[currentIndex];
   const isDirty = isLoaded && content !== savedContent;
   const imageContext = useMemo(
-    () => (currentImg ? getImageContext(content, currentImg, isMarkdown) : undefined),
-    [content, currentImg, isMarkdown],
+    () => (currentImg ? getImageContext(content, currentImg, format) : undefined),
+    [content, currentImg, format],
   );
 
   // ---- Loading -------------------------------------------------------------
@@ -173,7 +176,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     (async () => {
       const existingAlt = currentImg.alt ?? '';
       if (!currentImg.originalSrc) {
-        setImage({ ...EMPTY_IMAGE, error: 'This image tag has no src.' });
+        setImage({ ...EMPTY_IMAGE, error: currentImg.srcExpr ? `Your code chooses this image (${currentImg.srcExpr}), so there is no single file to show.` : 'This image tag has no src.' });
         setAltDraft(existingAlt);
         setIsLoadedFromMemory(false);
         return;
@@ -292,7 +295,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   /** AI text for any image on the page, with errors shown as a notification. */
   const suggestAt = async (index: number): Promise<{ text: string; memoryKey: string | null } | null> => {
-    const img = parseImages(liveRef.current, isMarkdown)[index];
+    const img = parseImages(liveRef.current, format)[index];
     if (!img?.originalSrc || !ensureProviderKey()) return null;
     try {
       const resolved = await resolveImagePath(projectDirHandle, filePath, img.originalSrc);
@@ -301,7 +304,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
         return null;
       }
       const prepared = await prepareImage(resolved.file);
-      const text = await runGeneration(prepared, getImageContext(liveRef.current, img, isMarkdown), () => true);
+      const text = await runGeneration(prepared, getImageContext(liveRef.current, img, format), () => true);
       return text === null ? null : { text, memoryKey: resolved.key ? `${projectId}${MEMORY_SEP}${resolved.key}` : null };
     } catch (e: any) {
       showToast(e?.message || 'Failed to connect to the AI provider.', 'error');
@@ -311,7 +314,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   const draftOne = async (index: number) => {
     const result = await suggestAt(index);
-    const img = parseImages(liveRef.current, isMarkdown)[index];
+    const img = parseImages(liveRef.current, format)[index];
     if (!result || !img) return;
     setDrafts((d) => ({ ...d, [draftKey(index, img)]: result }));
   };
@@ -343,7 +346,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
           fromMemory++;
         } else if (resolved?.status === 'found') {
           const prepared = await prepareImage(resolved.file);
-          const text = await runGeneration(prepared, getImageContext(snapshot, img, isMarkdown), () => !batchStopRef.current);
+          const text = await runGeneration(prepared, getImageContext(snapshot, img, format), () => !batchStopRef.current);
           if (text === null) break; // stopped, or every provider is out of quota
           setDrafts((d) => ({ ...d, [draftKey(i, img)]: { text, memoryKey } }));
           made++;
@@ -443,6 +446,19 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     [isLoaded, content, savedContent, fileHandle, showToast, ask],
   );
 
+  const reload = async () => {
+    const file = await fileHandle.getFile();
+    const text = await file.text();
+    if (!isLoaded || text === savedContent || liveRef.current !== savedContent) return;
+    diskModifiedRef.current = file.lastModified;
+    historyRef.current.undo.push({ content: savedContent, index: currentIndex });
+    historyRef.current.redo = [];
+    setHistoryVersion((v) => v + 1);
+    liveRef.current = text;
+    setContent(text);
+    setSavedContent(text);
+  };
+
   // Auto-save reads the latest state through a ref, so typing doesn't restart the timer.
   const autoSaveRef = useRef<() => void>(() => {});
   autoSaveRef.current = () => {
@@ -459,7 +475,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
       const dot = fileHandle.name.lastIndexOf('.');
       const base = dot > 0 ? fileHandle.name.slice(0, dot) : fileHandle.name;
       const ext = dot > 0 ? fileHandle.name.slice(dot) : '';
-      const blob = new Blob([content], { type: isMarkdown ? 'text/markdown' : 'text/html' });
+      const blob = new Blob([content], { type: format === 'html' ? 'text/html' : 'text/plain' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -527,7 +543,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   };
 
   const applyAltAt = (index: number, alt: string) => {
-    const img = parseImages(liveRef.current, isMarkdown)[index];
+    const img = parseImages(liveRef.current, format)[index];
     if (!img) return;
     const key = draftKey(index, img);
     const src = img.originalSrc;
@@ -548,7 +564,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   /** After saving, move to the next image that still needs work, then to the next page. */
   const advance = () => {
-    const now = parseImages(liveRef.current, isMarkdown);
+    const now = parseImages(liveRef.current, format);
     const open = (i: number) => now[i].alt === null;
     for (let step = 1; step < now.length; step++) {
       const i = (currentIndex + step) % now.length;
@@ -576,6 +592,10 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
   };
 
   const markDecorative = () => {
+    if (currentImg?.altExpr) {
+      showToast('Your code provides this alt text. To replace it, write new text and save.', 'info');
+      return;
+    }
     applyAltAt(currentIndex, '');
     advance();
   };
@@ -589,6 +609,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
     redo,
     applyAltAt,
     suggestAt: async (index) => (await suggestAt(index))?.text ?? null,
+    reload,
   }));
 
   // ---- Keyboard shortcuts ---------------------------------------------------
@@ -635,7 +656,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
 
   // ---- Rendering -----------------------------------------------------------
   const statuses = useMemo(() => images.map((img, i) => imageStatus(img, !!drafts[draftKey(i, img)])), [images, drafts]);
-  const audit = useMemo(() => (isLoaded ? auditContent(content, isMarkdown, images) : null), [isLoaded, content, isMarkdown, images]);
+  const audit = useMemo(() => (isLoaded ? auditContent(content, format, images) : null), [isLoaded, content, format, images]);
   useEffect(() => {
     if (audit) onAudit(filePath, audit);
   }, [audit, filePath, onAudit]);
@@ -774,7 +795,7 @@ export const Editor = forwardRef<EditorRef, EditorProps>(({
         </AnimatePresence>
       )}
       {codeSlot && createPortal(
-        <CodePanel fileName={fileHandle.name} content={content} isMarkdown={isMarkdown} images={images} statuses={statuses} currentIndex={currentIndex} flash={flash} onSelect={select} />,
+        <CodePanel fileName={fileHandle.name} content={content} format={format} images={images} statuses={statuses} currentIndex={currentIndex} flash={flash} onSelect={select} />,
         codeSlot,
       )}
     </div>

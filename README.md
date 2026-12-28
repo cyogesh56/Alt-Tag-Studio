@@ -18,7 +18,12 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 ## ✨ Features
 
 - **Available on macOS, Windows & Linux:** A truly cross-platform app to empower your workflow wherever you are.
-- **One Workspace for Your Whole Site:** Open your project folder and work through every HTML and Markdown page: pages on the left, the image and its alt text in the center, code on the right. Resize or collapse the side panels to suit you.
+- **One Workspace for Your Whole Site:** Open your project folder and work through every page: pages on the left, the image and its alt text in the center, code on the right. Resize or collapse the side panels to suit you.
+- **HTML, Markdown, React, Vue and Astro:** Finds images in `.html`, `.md`, `.jsx`, `.tsx`, `.js`, `.vue` and `.astro` files, including `<Image>` components and imported pictures, and writes alt text without touching the rest of your code.
+- **Check Any Website:** Enter an address to see which images on a live site need alt text, up to 200 pages at a time. Nothing on the website is changed.
+- **GitHub Check:** Add one file to your project and GitHub points out images without alt text in every pull request.
+- **Works With AI Apps (MCP):** Let Claude, Codex, Cursor and others find images and write alt text in the folders you choose, without an API key in Alt-Tag Studio.
+- **Works With Your Services (MCP):** Connect Webflow, WordPress or any other MCP service, and let your AI write alt text there. You approve the changes.
 - **Single and Grid Views:** Focus on one image at a time, or see every image on the page and filter by status.
 - **Search Everything:** Press Cmd/Ctrl+K to jump to any page or command.
 - **Several Pages at Once:** Keep multiple pages open and switch between them.
@@ -49,7 +54,45 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 3. **Pick a Page:** Click any page in the list, or open the **Project Report** to see every image that still needs attention.
 4. **Generate & Save:** Click **Generate** to let the AI describe the image, or write it yourself. **Save & next** adds the alt text to the page and moves on. Press **Save** to write your changes to the file.
 
+## 🔌 Connections
+
+### GitHub check
+Open **Project report > GitHub check** and choose **Add to project**, or add this step to a workflow after `actions/checkout`:
+```yaml
+- uses: cyogesh56/Alt-Tag-Studio@main
+  with:
+    fail-on: missing   # or: review (also fails on alt text that looks wrong), never
+    max-missing: 0     # allow this many, so an existing site can improve over time
+    ignore: |
+      drafts/**
+```
+To run the same check on your computer from a copy of this repository: `node action/check.cjs path/to/site`
+
+### Let AI apps use Alt-Tag Studio
+1. Open **Settings > Connections** and turn on **Let AI apps use Alt-Tag Studio**.
+2. Add the website folders they may use. They can't see anything else through Alt-Tag Studio.
+3. Copy the setup text for Claude Code, Codex, Claude Desktop or Cursor.
+
+Then ask, for example, "Find images without alt text in my site and write it." Alt-Tag Studio must be open. Text is written straight to your files; turn off **Allow writing alt text** to only allow checking.
+
+### Connect services
+Open **Connected services** and choose **Connect a service**.
+- **Webflow:** sign in with your browser.
+- **WordPress:** install the MCP Adapter plugin on your site, then enter your site address, username and an application password.
+- **Anything else:** enter the address of an MCP server, or the command that starts one.
+
+This uses the AI provider you connected in Settings, which sees what the service returns. Any action the service does not label as read-only waits for your approval. Sign-ins are encrypted with your operating system's keychain.
+
 ## 📝 Changelog
+
+### Next release
+- **Feature:** React, Vue and Astro files, alongside HTML and Markdown. When code decides the alt text or the image, the app says so instead of overwriting it.
+- **Feature:** Check any website by address. Images that repeat across pages are listed once, and pages built by scripts are opened in a hidden browser window first.
+- **Feature:** GitHub check for pull requests, with a limit for existing sites that still have images to fix.
+- **Feature:** AI apps such as Claude, Codex and Cursor can use Alt-Tag Studio over MCP, limited to the folders you allow.
+- **Feature:** Connect Webflow, WordPress and other MCP services, and approve what your AI changes there.
+- **Enhancement:** Open pages pick up changes made by AI apps, unless you have unsaved edits.
+- **Fix:** Images that load late are matched by their real address instead of their placeholder.
 
 ### v2.0
 **New design**
@@ -215,6 +258,7 @@ Installers are written to the `release` folder.
 ```bash
 npm run lint   # type-check
 npm test       # unit tests
+npm run build:action  # rebuild the GitHub check after changing it (commit action/check.cjs)
 ```
 
 ---

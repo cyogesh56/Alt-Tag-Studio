@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowLeft, ArrowRight, Check, Clock, FileCode2, FolderOpen, KeyRound, Laptop, Lock, MousePointer2, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Clock, FileCode2, FolderOpen, Globe, KeyRound, Laptop, Lock, MousePointer2, RotateCcw } from 'lucide-react';
 import { AIProviderId, PROVIDER_ORDER } from '../lib/ai';
 import { PROVIDERS } from '../lib/providers';
 import { FileNode, RecentProject } from '../lib/fileSystem';
@@ -139,8 +139,10 @@ interface OpenStepProps {
   isDropping: boolean;
   onOpen: () => void;
   onOpenRecent: (r: RecentProject) => void;
+  /** Missing where websites can't be opened, such as in a plain browser. */
+  onWebsite?: () => void;
 }
-const OpenStep: React.FC<OpenStepProps> = ({ recents, isDropping, onOpen, onOpenRecent }) => (
+const OpenStep: React.FC<OpenStepProps> = ({ recents, isDropping, onOpen, onOpenRecent, onWebsite }) => (
   <div className="flex w-full flex-col gap-6">
     <button type="button" onClick={onOpen} className={cn('group flex h-56 w-full flex-col items-center justify-center gap-4 rounded-2xl border-2 border-dashed transition-[background-color,border-color,scale] duration-200 ease-out', isDropping ? 'scale-[1.02] border-accent-ink bg-accent-soft' : 'border-control bg-surface hover:border-accent-ink')}>
       <span className="relative h-16 w-24" aria-hidden="true">
@@ -153,6 +155,7 @@ const OpenStep: React.FC<OpenStepProps> = ({ recents, isDropping, onOpen, onOpen
       </span>
       <span className="text-base font-medium">{isDropping ? 'Drop to open' : 'Drop your website folder, or click to choose'}</span>
     </button>
+    {onWebsite && <Button size="lg" onClick={onWebsite}><Globe size={20} aria-hidden="true" /> Check a live website</Button>}
     {recents.length > 0 && (
       <div>
         <h2 className="mb-2 text-sm font-medium">Recent</h2>

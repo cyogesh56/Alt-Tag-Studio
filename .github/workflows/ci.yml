@@ -28,3 +28,7 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: GitHub check is up to date
+        run: npm run build:action && git diff --exit-code -- action
+      - name: GitHub check works
+        uses: ./

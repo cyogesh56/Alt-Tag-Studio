@@ -21,7 +21,7 @@ export interface CodeModel {
 const TAG_OPEN = /<(?=[a-z/!?])/i;
 
 /** One pass over the text that records where lines start and what they start inside of. */
-export function buildCodeModel(content: string): CodeModel {
+export function buildCodeModel(content: string, mixedCode = false): CodeModel {
   const starts = [0];
   const states: LineState[] = ['text'];
   let state: LineState = 'text';
@@ -29,6 +29,8 @@ export function buildCodeModel(content: string): CodeModel {
     const c = content.charCodeAt(i);
     if (c === 10) {
       starts.push(i + 1);
+      // In React and Astro files "<" can also mean "less than", so a wrong guess must not outlive its line.
+      if (mixedCode) state = 'text';
       states.push(state);
       continue;
     }

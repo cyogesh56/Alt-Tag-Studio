@@ -1,24 +1,27 @@
 import React, { useRef, useState } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Autocomplete } from '@base-ui/react/autocomplete';
-import { Keyboard, Monitor, Moon, PenLine, SlidersHorizontal, Sparkles, Sun } from 'lucide-react';
+import { Keyboard, Monitor, Moon, PenLine, Plug, SlidersHorizontal, Sparkles, Sun } from 'lucide-react';
 import { AIProviderId, AltTextPrefs, MODELS, PROVIDER_ORDER } from '../lib/ai';
 import { PROVIDERS } from '../lib/providers';
+import { hasConnections } from '../lib/connections';
 import { ThemeMode } from '../lib/platform';
 import { Button, Field, inputClass, Segmented, Select, Switch } from '../ui/controls';
 import { Sheet, useFeedback } from '../ui/overlays';
 import { ProviderIcon } from './Composer';
+import { ConnectionSettings } from './ConnectionSettings';
 import { KeyState, ProviderKey } from './ProviderKey';
 import { ShortcutList } from './ShortcutSheet';
 import { cn } from '../lib/utils';
 
-export type SettingsTab = 'general' | 'providers' | 'style' | 'shortcuts';
+export type SettingsTab = 'general' | 'providers' | 'style' | 'connections' | 'shortcuts';
 
 const LANGUAGES = ['English', 'Spanish', 'French', 'German', 'Italian', 'Portuguese', 'Dutch', 'Hindi', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Arabic'];
 const TABS = [
   { id: 'general', label: 'General', icon: SlidersHorizontal },
   { id: 'providers', label: 'AI providers', icon: Sparkles },
   { id: 'style', label: 'Writing style', icon: PenLine },
+  { id: 'connections', label: 'Connections', icon: Plug },
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
 ] as const;
 
@@ -56,6 +59,7 @@ export interface SettingsProps {
   setModel: (p: AIProviderId, m: string) => void;
   prefs: AltTextPrefs;
   setPrefs: (p: AltTextPrefs) => void;
+  onServices: () => void;
 }
 
 export const SettingsPanel: React.FC<SettingsProps> = (p) => {
@@ -70,7 +74,7 @@ export const SettingsPanel: React.FC<SettingsProps> = (p) => {
     <Sheet open={p.open} onClose={p.onClose} title="Settings" className="h-[640px] max-w-3xl" initialFocus={tabRef}>
       <Tabs.Root value={p.tab} onValueChange={(v) => p.onTab(v as SettingsTab)} orientation="vertical" className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <Tabs.List className="flex shrink-0 gap-1 overflow-x-auto border-line p-3 max-sm:border-b sm:w-48 sm:flex-col sm:border-r">
-          {TABS.map((t) => (
+          {TABS.filter((t) => t.id !== 'connections' || hasConnections()).map((t) => (
             <Tabs.Tab key={t.id} ref={t.id === p.tab ? tabRef : undefined} value={t.id} className="flex h-8 shrink-0 items-center gap-2 rounded-lg px-2 text-sm text-muted transition-colors duration-150 hover:bg-hover data-[active]:bg-pressed data-[active]:font-medium data-[active]:text-ink">
               <t.icon size={16} aria-hidden="true" /> {t.label}
             </Tabs.Tab>
@@ -159,6 +163,8 @@ export const SettingsPanel: React.FC<SettingsProps> = (p) => {
             <Switch checked={p.prefs.useContext} onChange={(v) => p.setPrefs({ ...p.prefs, useContext: v })} labelledBy="set-context" describedBy="set-context-hint" />
           </Row>
         </Tabs.Panel>
+
+        {hasConnections() && <Tabs.Panel value="connections" className="min-h-0 flex-1 overflow-y-auto p-6 outline-offset-[-2px]"><ConnectionSettings onServices={p.onServices} /></Tabs.Panel>}
 
         <Tabs.Panel value="shortcuts" className="min-h-0 flex-1 overflow-y-auto p-6 outline-offset-[-2px]"><ShortcutList /></Tabs.Panel>
       </Tabs.Root>

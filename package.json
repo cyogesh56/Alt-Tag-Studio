@@ -9,7 +9,7 @@
   "main": "main.cjs",
   "scripts": {
     "dev": "vite --port=3000",
-    "build": "vite build",
+    "build": "vite build && node scripts/build-node.mjs app",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
@@ -17,7 +17,9 @@
     "electron:build": "npm run build && electron-builder -m",
     "electron:build:win": "npm run build && electron-builder -w",
     "electron:build:linux": "npm run build && electron-builder -l",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:action": "node scripts/build-node.mjs action",
+    "check:alt": "node action/check.cjs"
   },
   "build": {
     "appId": "com.yogeshsingh.alttagstudio",
@@ -81,14 +83,17 @@
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
+    "@babel/parser": "^7.29.21",
     "@base-ui/react": "^1.10.0",
     "@google/genai": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@tailwindcss/vite": "^4.1.14",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.4",
     "clsx": "^2.1.1",
     "electron": "^45.5.0",
     "electron-builder": "^26.8.1",
+    "esbuild": "^0.25.12",
     "idb-keyval": "^6.2.2",
     "lucide-react": "^0.546.0",
     "motion": "^15.0.3",
