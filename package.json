@@ -4,7 +4,7 @@
   "author": "Yogesh Singh <cyogesh56@gmail.com>",
   "homepage": "https://github.com/cyogesh56/Alt-Tag-Studio",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "main": "main.cjs",
   "scripts": {

@@ -85,7 +85,7 @@ This uses the AI provider you connected in Settings, which sees what the service
 
 ## 📝 Changelog
 
-### Next release
+### v2.1
 - **Feature:** React, Vue and Astro files, alongside HTML and Markdown. When code decides the alt text or the image, the app says so instead of overwriting it.
 - **Feature:** Check any website by address. Images that repeat across pages are listed once, and pages built by scripts are opened in a hidden browser window first.
 - **Feature:** GitHub check for pull requests, with a limit for existing sites that still have images to fix.
