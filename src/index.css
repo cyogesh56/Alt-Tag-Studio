@@ -1,56 +1,212 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
 
-@theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+/*
+ * Design tokens.
+ * Spacing: 8px grid, with 4px steps inside small controls. Type sits on a 4px line grid.
+ * Every text/background pair below meets WCAG AA (4.5:1); control borders meet 3:1.
+ * --accent* are overwritten at runtime from the system accent color (see lib/theme.ts).
+ */
+:root {
+  --canvas: #f4f4f6;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --sunken: #ececef;
+  --hover: rgb(20 22 28 / 0.06);
+  --pressed: rgb(20 22 28 / 0.1);
+  --ink: #1b1c1f;
+  --ink-muted: #56595f;
+  --line: #dfe0e4;
+  --line-control: #868990;
+  --accent: #0b62c4;
+  --accent-hover: #0954a8;
+  --on-accent: #ffffff;
+  --accent-ink: #0b5cb8;
+  --accent-soft: #e4eefa;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --warn: #855000;
+  --warn-soft: #fdf1da;
+  --ok: #17693e;
+  --ok-soft: #e2f4ea;
+  --code-tag: #a3310f;
+  --code-attr: #6b4a00;
+  --code-string: #17693e;
+  --code-comment: #63666d;
+  --elev-pop: 0 0 0 1px rgb(20 22 28 / 0.08), 0 8px 24px -4px rgb(20 22 28 / 0.18);
+  --elev-dialog: 0 0 0 1px rgb(20 22 28 / 0.08), 0 24px 64px -8px rgb(20 22 28 / 0.32);
+  --scrim: rgb(16 17 20 / 0.45);
+  --sidebar: var(--canvas);
+  --titlebar-start: 8px;
+  --titlebar-end: 8px;
+  color-scheme: light;
+}
 
-  /* Custom Easings for Premium Feel */
-  --ease-spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
-  --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+.dark {
+  --canvas: #18191b;
+  --surface: #202124;
+  --raised: #2a2b2f;
+  --sunken: #121315;
+  --hover: rgb(255 255 255 / 0.07);
+  --pressed: rgb(255 255 255 / 0.12);
+  --ink: #ececef;
+  --ink-muted: #a9acb3;
+  --line: #34363b;
+  --line-control: #7d8087;
+  --accent: #2a74cc;
+  --accent-hover: #1f66b9;
+  --on-accent: #ffffff;
+  --accent-ink: #8abcf7;
+  --accent-soft: #1d3350;
+  --danger: #ff9e94;
+  --danger-soft: #44211e;
+  --warn: #f0b952;
+  --warn-soft: #3d2e10;
+  --ok: #72d49d;
+  --ok-soft: #17372a;
+  --code-tag: #ff9e80;
+  --code-attr: #e5c07b;
+  --code-string: #8fd6a8;
+  --code-comment: #92959c;
+  --elev-pop: 0 0 0 1px rgb(255 255 255 / 0.1), 0 8px 24px -4px rgb(0 0 0 / 0.6);
+  --elev-dialog: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 64px -8px rgb(0 0 0 / 0.7);
+  --scrim: rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
 
-  /* Elevated Shadows */
-  --shadow-soft: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
-  --shadow-glow: 0 0 20px -5px var(--tw-shadow-color);
-  --shadow-float: 0 10px 40px -10px rgba(0, 0, 0, 0.1);
+/* Desktop shell: the OS draws the material behind the sidebar and title bar only. */
+html[data-material] { --sidebar: transparent; }
+html[data-material] body { background: transparent; }
+html[data-platform="darwin"] { --titlebar-start: 88px; }
+html[data-platform="darwin"][data-fullscreen] { --titlebar-start: 8px; }
+html[data-platform="win32"] { --titlebar-end: calc(100vw - env(titlebar-area-width, calc(100vw - 144px)) + 8px); }
 
-  /* Micro Animations */
-  --animate-fade-in: fade-in 0.3s var(--ease-smooth) forwards;
-  --animate-slide-up: slide-up 0.4s var(--ease-spring) forwards;
-  --animate-pulse-slow: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-  --animate-toast-in: toast-in 0.3s var(--ease-spring) forwards;
+@media (prefers-contrast: more) {
+  :root { --ink-muted: #3b3d42; --line: #868990; --line-control: #56595f; }
+  .dark { --ink-muted: #d3d5d9; --line: #7d8087; --line-control: #b5b8be; }
+  :root { --icon-stroke: 2; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-material] { --sidebar: var(--canvas); }
+}
 
-  @keyframes fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-  }
-  @keyframes slide-up {
-    from { opacity: 0; transform: translateY(10px); }
-    to { opacity: 1; transform: translateY(0); }
-  }
-  @keyframes toast-in {
-    from { opacity: 0; transform: translateY(20px) scale(0.95); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
+@theme inline {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-black: #000;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-hover: var(--hover);
+  --color-pressed: var(--pressed);
+  --color-ink: var(--ink);
+  --color-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-control: var(--line-control);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "Ubuntu", "Cantarell", "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Consolas", "Ubuntu Mono", monospace;
+
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 24px;
+  --text-lg: 20px;
+  --text-lg--line-height: 28px;
+  --text-xl: 28px;
+  --text-xl--line-height: 36px;
+
+  --shadow-pop: var(--elev-pop);
+  --shadow-dialog: var(--elev-dialog);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
 }
 
 @layer base {
+  html, body, #root { height: 100%; }
   body {
-    @apply bg-[#F8FAFC] dark:bg-[#0B0F19] text-slate-900 dark:text-slate-100 font-sans antialiased h-screen overflow-hidden selection:bg-indigo-500/30 selection:text-indigo-900 dark:selection:text-indigo-100;
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
   }
-  h1, h2, h3, h4, h5, h6 {
-    @apply font-display tracking-tight;
-  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: default; }
+  ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+  ::placeholder { color: var(--ink-muted); opacity: 1; }
+  :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+  .lucide { stroke-width: var(--icon-stroke, 1.5); flex-shrink: 0; }
+
+  * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink-muted) 48%, transparent) transparent; }
 }
 
 @layer components {
-  .btn-premium {
-    @apply px-4 py-2 font-medium rounded-xl transition-all duration-200 active:scale-95 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900;
+  .drag { -webkit-app-region: drag; }
+  .drag button, .drag a, .drag input, .no-drag { -webkit-app-region: no-drag; }
+
+  /* Floating surfaces animate from their trigger; Base UI sets the data attributes. */
+  .pop {
+    transform-origin: var(--transform-origin);
+    transition: opacity 140ms var(--ease-out), scale 140ms var(--ease-out);
   }
-  .glass-panel {
-    @apply bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/50;
+  .pop[data-starting-style], .pop[data-ending-style] { opacity: 0; scale: 0.96; }
+
+  .scrim { background: var(--scrim); transition: opacity 180ms var(--ease-out); }
+  .scrim[data-starting-style], .scrim[data-ending-style] { opacity: 0; }
+
+  .sheet { transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out); }
+  .sheet[data-starting-style], .sheet[data-ending-style] { opacity: 0; transform: translateY(8px) scale(0.985); }
+
+  /* Shown behind images so transparent areas are visible. */
+  .checker {
+    background-color: var(--sunken);
+    background-image: conic-gradient(var(--hover) 25%, transparent 0 50%, var(--hover) 0 75%, transparent 0);
+    background-size: 16px 16px;
+  }
+  .scan::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 0.4) 50%, transparent 65%);
+    animation: scan 1.4s linear infinite;
   }
 }
+
+@keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes flash { from { background-color: color-mix(in srgb, var(--ok) 36%, transparent); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .scan::after { display: none; }
+}
+
+@media (forced-colors: active) {
+  [data-selected-mark] { outline: 2px solid Highlight; }
+}
+
+.report-in { animation: report-in 220ms var(--ease-out); }
+@keyframes report-in { from { opacity: 0; transform: translateY(12px); } }

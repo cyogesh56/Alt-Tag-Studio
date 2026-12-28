@@ -40,17 +40,14 @@ export function suspiciousReason(alt: string, src: string | null): string | null
   return null;
 }
 
-const lineAt = (content: string, index: number) => {
-  let line = 1;
-  for (let i = 0; i < index; i++) if (content.charCodeAt(i) === 10) line++;
-  return line;
-};
-
-export function auditContent(content: string, isMarkdown: boolean): ImageAudit {
-  const images: ImageRef[] = parseImages(content, isMarkdown);
+export function auditContent(content: string, isMarkdown: boolean, images: ImageRef[] = parseImages(content, isMarkdown)): ImageAudit {
   const issues: ImageIssue[] = [];
+  // Images are in document order, so lines are counted once for the whole file.
+  let line = 1;
+  let pos = 0;
   images.forEach((img, index) => {
-    const base = { index, line: lineAt(content, img.startIndex), src: img.originalSrc, alt: img.alt };
+    for (; pos < img.startIndex; pos++) if (content.charCodeAt(pos) === 10) line++;
+    const base = { index, line, src: img.originalSrc, alt: img.alt };
     if (img.alt === null) {
       issues.push({ ...base, kind: 'missing', reason: 'No alt text' });
     } else if (img.alt.trim() === '') {

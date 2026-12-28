@@ -18,10 +18,12 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 ## ✨ Features
 
 - **Available on macOS, Windows & Linux:** A truly cross-platform app to empower your workflow wherever you are.
-- **Project-Wide IDE Layout:** Select your entire project folder and manage all HTML and Markdown files from a sleek, Visual Studio-style 3-column layout. Refresh the file list at any time, or filter it to show only pages.
-- **Multi-File Tabbed Editor:** Open multiple HTML files simultaneously and easily navigate between them via tabs.
-- **Session Restoration:** Automatically jump back into your last opened project on app restart.
-- **Auto-Save & In-Place Seamless Saves:** Background 5-minute auto-save keeps your progress safe. You can also save in-place, save a copy, or restore the original file from the sidebar.
+- **One Workspace for Your Whole Site:** Open your project folder and work through every HTML and Markdown page: pages on the left, the image and its alt text in the center, code on the right. Resize or collapse the side panels to suit you.
+- **Single and Grid Views:** Focus on one image at a time, or see every image on the page and filter by status.
+- **Search Everything:** Press Cmd/Ctrl+K to jump to any page or command.
+- **Several Pages at Once:** Keep multiple pages open and switch between them.
+- **Session Restoration:** Jump back into your last project when the app restarts, or pick another from your recent projects.
+- **Auto-Save & In-Place Seamless Saves:** Background 5-minute auto-save keeps your progress safe. You can also save in-place, save a copy, or restore the version you opened from the page menu.
 - **Multi-AI Provider Support:** Connect your API keys to industry-leading vision models. Includes out-of-the-box support for:
   - <img src="https://cdn.simpleicons.org/googlegemini/8E75B2" width="16" height="16" align="center" alt="Gemini Logo" /> Google Gemini
   - <img src="https://cdn.simpleicons.org/openai/412991" width="16" height="16" align="center" alt="ChatGPT Logo" /> OpenAI ChatGPT
@@ -30,24 +32,52 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 - **Smart Auto-Switching:** If your active model runs out of quota (429 rate limit), the app automatically switches to your next configured API key to prevent workflow interruption. (Requires 2+ keys saved).
 - **Context-Aware Alt Text:** The AI sees what a visitor sees around each image: the page title, nearest heading, figure caption, link destination and nearby text. Linked images get alt text that says where the link goes. Choose the length, language and your own house style in Settings, and see exactly what is sent with each image.
 - **Batch Drafts & Review:** Draft alt text for every image missing it in one click. Nothing is written until you review each draft or apply them all, and a single undo reverses the batch.
-- **Project Report:** Scan the whole project for missing, decorative and suspicious alt text (file names, generic words, "image of…"), jump straight to any image, and export the results as CSV.
+- **Project Report:** Scan the whole project for missing, decorative and suspicious alt text (file names, generic words, "image of…"), fix images right in the report, and export the results as CSV.
 - **Intelligent Alt-Text Memory:** The app remembers the alt text you write for each image in your project. When the same image appears on another page without alt text, the box is pre-filled for you, saving API calls and copying.
 - **Decorative Images:** Mark purely decorative images with an empty `alt=""` so screen readers skip them.
-- **Keyboard Shortcuts & Undo:** Update & Next, Generate, move between images and save without leaving the keyboard, with undo and redo for every alt-text change.
+- **Keyboard Shortcuts & Undo:** Save & next, Generate, move between images and save without leaving the keyboard, with undo and redo for every alt-text change.
 - **Privacy-First Local Processing:** Your project files are parsed entirely locally. Only the image being described (and, if you allow it, a little of the surrounding page text) is sent to the AI provider you choose. API keys are encrypted with your operating system's keychain.
-- **Live Code Preview:** See exactly where your images exist in your HTML with real-time, auto-scrolling syntax highlighting with automatic long-line text wrapping.
-- **Accessibility & UX:** Fully accessible with custom hover tooltips, screen-reader polite announcements, WCAG AA compliant contrast ratios, and a beautiful Dark/Light mode UI.
+- **Live Code View:** See exactly where each image sits in your page, with syntax highlighting that stays fast on very long files.
+- **Accessible and at Home on Your System:** Keyboard-friendly, labelled for screen readers, and designed for WCAG AA contrast. Follows your system's light or dark mode, accent color and reduced-motion setting.
 
 ---
 
 ## 🛠️ How It Works
 
-1. **Configure Provider:** Enter the API Key for your preferred AI provider in the setup screen or Settings. The AI dropdowns will dynamically only show providers you have configured keys for.
-2. **Open Project Folder:** Select your website's root folder. The IDE will automatically scan and build a file tree.
-3. **Select Pages:** Click any `.html` or `.md` file in the explorer to open it in a new tab, or open the **Project Report** to see every image that still needs attention.
-4. **Generate & Update:** The app displays the image and surrounding code context. Click **Generate with AI** to let the AI analyze the image, or write it manually. Click **Update & Next** to seamlessly inject the `alt` attribute back into your local file.
+1. **Connect Your AI:** Add an API key for Google Gemini, OpenAI ChatGPT or Anthropic Claude during setup or in Settings. You can skip this and write alt text yourself.
+2. **Open Your Website:** Choose your site's root folder, or drop it onto the window. The app finds your pages and images.
+3. **Pick a Page:** Click any page in the list, or open the **Project Report** to see every image that still needs attention.
+4. **Generate & Save:** Click **Generate** to let the AI describe the image, or write it yourself. **Save & next** adds the alt text to the page and moves on. Press **Save** to write your changes to the file.
 
 ## 📝 Changelog
+
+### v2.0
+**New design**
+- **Feature:** Redesigned from the ground up around one workspace: your pages on the left, the image and its alt text in the center, and the code on the right. Both side panels can be resized by dragging, reset with a double-click, and collapsed. They fold away by themselves in small windows.
+- **Feature:** Grid view. See every image on a page at once, filter by status, and write or review alt text without opening images one by one.
+- **Feature:** Search with Cmd/Ctrl+K to jump to any page or command.
+- **Feature:** New setup in three visual steps: see how it works, connect your AI, open your website. It checks your API key as you add it and shows what stays on your computer.
+- **Feature:** Drop a project folder anywhere on the window to open it, or pick from your recent projects.
+- **Feature:** Fix images directly in the Project Report, which is now a full view with a score, filters and thumbnails.
+- **Feature:** A list of all keyboard shortcuts (Cmd/Ctrl+/), and new shortcuts for the panels, report, settings and opening a folder.
+- **Enhancement:** Follows your system's light or dark mode, accent color, font, and reduced-motion and contrast settings. New window styles for macOS and Windows 11, and full app menus.
+- **Enhancement:** "Save & next" goes straight to the next image without alt text, then offers the next page that needs work.
+- **Enhancement:** Settings are regrouped and save as you change them.
+- **Enhancement:** Works in smaller windows. The "Screen too small" message is gone.
+
+**Speed**
+- **Enhancement:** Large pages respond far faster. On a 3,000-line test page with 100 images, typing went from about 1,400 ms per keystroke to about 10 ms, and moving to the next image from about 2 seconds to about 25 ms.
+
+**Accessibility**
+- **Accessibility Fix:** Text and controls have stronger contrast, including with your own system accent color.
+- **Accessibility Fix:** Page tabs, menus and panel edges now work from the keyboard, and Escape closes Settings.
+
+**Fixes**
+- **Fix:** The desktop app no longer refuses access to a project folder dropped onto it. The permission rule added in v1.3.5 was too strict.
+- **Fix:** Exporting the report now offers to save a CSV file instead of an HTML file, and cells that look like spreadsheet formulas are made safe.
+
+**Changed**
+- The file list now always shows only HTML and Markdown pages, so the "Pages only" filter is gone.
 
 ### v1.3.5
 **New features**
