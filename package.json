@@ -89,6 +89,8 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@tailwindcss/vite": "^4.1.14",
     "@types/node": "^22.14.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.4",
     "clsx": "^2.1.1",
     "electron": "^45.5.0",
