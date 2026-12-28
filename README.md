@@ -13,7 +13,7 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 
 ---
 
-![Alt-Tag Studio Demo](https://github.com/cyogesh56/Alt-Tag-Studio/blob/20c66d24c6b1b21640ad595e66f1b391d64d0d9b/Alt-Tag%20Studio%20Demo.webp)
+![Alt-Tag Studio describes a photo with AI, saves it to the code, then Claude describes every other image on the site](docs/media/demo.webp)
 
 ## ✨ Features
 
@@ -44,6 +44,17 @@ Rather than uploading your entire codebase to an online tool, Alt-Tag Studio is 
 - **Privacy-First Local Processing:** Your project files are parsed entirely locally. Only the image being described (and, if you allow it, a little of the surrounding page text) is sent to the AI provider you choose. API keys are encrypted with your operating system's keychain.
 - **Live Code View:** See exactly where each image sits in your page, with syntax highlighting that stays fast on very long files.
 - **Accessible and at Home on Your System:** Keyboard-friendly, labelled for screen readers, and designed for WCAG AA contrast. Follows your system's light or dark mode, accent color and reduced-motion setting.
+
+---
+
+## 🖼️ Screenshots
+
+| | |
+|---|---|
+| ![Editor with a boat on a mountain lake, its AI-written description below and the page's code on the right](docs/media/editor.jpg)<br>**Describe an image** and see where it sits in the code | ![Five travel photos in a grid, four marked Done with their alt text and one marked Missing](docs/media/grid.jpg)<br>**Work through a page** in the grid |
+| ![Project report in dark mode showing that 56% of 16 images have good alt text, with a list of images to fix](docs/media/report-dark.jpg)<br>**Project report**, in dark mode | ![Website check listing images with missing alt text across 3 pages](docs/media/website.jpg)<br>**Check a website** by its address |
+
+Photos from [Unsplash](https://unsplash.com). Hollow Pine is a made-up company.
 
 ---
 
